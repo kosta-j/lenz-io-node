@@ -14,6 +14,7 @@ import type {
   Depth,
   LenzLogger,
   LenzOptions,
+  ReviewInput,
   Verdict,
   VerdictLabel,
   Verification,
@@ -66,6 +67,8 @@ describe("B6: verdict and confidence name their values", () => {
     expectTypeOf<Browser.Depth>().toEqualTypeOf<Depth>();
     expectTypeOf<Browser.LenzLogger>().toEqualTypeOf<LenzLogger>();
     expectTypeOf<LenzOptions["logger"]>().toEqualTypeOf<LenzLogger | undefined>();
+    expectTypeOf<ReviewInput["context"]>().toEqualTypeOf<string | null | undefined>();
+    expectTypeOf<Browser.ReviewInput["context"]>().toEqualTypeOf<string | null | undefined>();
     const logger: LenzLogger = console;
     expect(typeof logger.info).toBe("function");
   });

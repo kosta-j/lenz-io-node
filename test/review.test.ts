@@ -199,6 +199,111 @@ describe("review()", () => {
     }
   });
 
+  it("sends trimmed context on review() and reviewAndWait(), omits when undefined or null, and validates code points and whitespace", async () => {
+    const emoji1500 = "🔥".repeat(1500); // 1,500 code points, 3,000 UTF-16 code units
+    const padded1500 = `  ${"a".repeat(1500)}  `;
+    const { fetch, calls } = makeFetch([
+      { status: 202, body: ACCEPTED },
+      { status: 202, body: ACCEPTED },
+      { status: 202, body: ACCEPTED },
+      { status: 202, body: ACCEPTED },
+      { status: 202, body: ACCEPTED },
+      { status: 202, body: ACCEPTED },
+      { status: 202, body: ACCEPTED },
+      { status: 202, body: ACCEPTED },
+      { status: 202, body: ACCEPTED },
+      { status: 202, body: ACCEPTED },
+      { status: 202, body: ACCEPTED },
+      { status: 202, body: ACCEPTED },
+      { status: 202, body: ACCEPTED },
+      { status: 200, body: COMPLETED },
+    ]);
+    const client = new Lenz({ apiKey: "lenz_t", fetch });
+
+    await client.review({ text: DRAFT, context: "  Preceding paragraph.  " });
+    await client.review({ text: DRAFT, context: undefined });
+    await client.review({ text: DRAFT, context: null });
+    await client.review({ text: DRAFT, context: emoji1500 });
+    await client.review({ text: DRAFT, context: padded1500 });
+    await client.review({ text: DRAFT, context: "\u0085  Trimmed. \u001c" });
+    await client.review({ text: DRAFT, context: "\uFEFFPreserved BOM" });
+    await client.review({ text: DRAFT, context: "\uFEFF" });
+    await client.review({
+      text: "See https://example.com for details.",
+      context: "Prose with URL",
+    });
+    await client.review({ text: "https://[::1", context: "Malformed URL" });
+    await client.review({ text: "https://user@", context: "Userinfo-only URL" });
+    await client.review({ text: "http://:80", context: "Port-only URL" });
+    await client.reviewAndWait({ text: DRAFT, context: "  Wait context  " });
+
+    expect(sentBody(calls[0]!)).toEqual({
+      text: DRAFT,
+      context: "Preceding paragraph.",
+      visibility: "private",
+    });
+    expect("context" in sentBody(calls[1]!)).toBe(false);
+    expect("context" in sentBody(calls[2]!)).toBe(false);
+    expect(sentBody(calls[3]!)["context"]).toBe(emoji1500);
+    expect(sentBody(calls[4]!)["context"]).toBe("a".repeat(1500));
+    expect(sentBody(calls[5]!)["context"]).toBe("Trimmed.");
+    expect(sentBody(calls[6]!)["context"]).toBe("\uFEFFPreserved BOM");
+    expect(sentBody(calls[7]!)["context"]).toBe("\uFEFF");
+    expect(sentBody(calls[8]!)["context"]).toBe("Prose with URL");
+    expect(sentBody(calls[9]!)["context"]).toBe("Malformed URL");
+    expect(sentBody(calls[10]!)["context"]).toBe("Userinfo-only URL");
+    expect(sentBody(calls[11]!)["context"]).toBe("Port-only URL");
+    expect(sentBody(calls[12]!)["context"]).toBe("Wait context");
+
+    const beforeBadCalls = calls.length;
+    for (const bad of [
+      "",
+      "   \t\n ",
+      "\u0085",
+      "\u001c\u001f",
+      "a".repeat(1501),
+      "🔥".repeat(1501),
+      123 as unknown as string,
+      true as unknown as string,
+      {} as unknown as string,
+    ]) {
+      await expect(client.review({ text: DRAFT, context: bad })).rejects.toMatchObject({
+        name: "LenzValidationError",
+        code: "invalid_argument",
+        param: "context",
+        message: expect.stringMatching(/^review\(\):/),
+      });
+    }
+    for (const urlDraft of [
+      "https://example.com/article",
+      "  http://example.com/page  ",
+      "HTTPS://example.com",
+      "HTTP://Example.COM/page",
+    ]) {
+      await expect(client.review({ text: urlDraft, context: "Background" })).rejects.toMatchObject({
+        name: "LenzValidationError",
+        code: "conflicting_input",
+        param: "context",
+        message: expect.stringMatching(/^review\(\):/),
+      });
+    }
+    await expect(client.reviewAndWait({ text: DRAFT, context: "   " })).rejects.toMatchObject({
+      name: "LenzValidationError",
+      code: "invalid_argument",
+      param: "context",
+      message: expect.stringMatching(/^reviewAndWait\(\):/),
+    });
+    await expect(
+      client.reviewAndWait({ text: "HTTPS://example.com", context: "Background" }),
+    ).rejects.toMatchObject({
+      name: "LenzValidationError",
+      code: "conflicting_input",
+      param: "context",
+      message: expect.stringMatching(/^reviewAndWait\(\):/),
+    });
+    expect(calls.length).toBe(beforeBadCalls);
+  });
+
   it("sends an empty selector list, which means 'no rule', not 'default'", async () => {
     const { fetch, calls } = makeFetch([{ status: 202, body: ACCEPTED }]);
     const client = new Lenz({ apiKey: "lenz_t", fetch });

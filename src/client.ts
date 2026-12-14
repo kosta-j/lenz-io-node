@@ -2022,8 +2022,20 @@ function hasText(value: unknown): value is string {
  * Unicode White_Space plus the separators U+001C-U+001F; a BOM (U+FEFF) is
  * not whitespace there, so it is content here too.
  */
-// eslint-disable-next-line no-control-regex -- U+001C-U+001F are whitespace there.
+/* eslint-disable no-control-regex -- U+001C-U+001F match Python's str.isspace() (excludes U+FEFF BOM). */
 const BLANK = /^[\t\n\v\f\r\x1c-\x1f \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*$/;
+
+const API_WHITESPACE =
+  /[\t\n\v\f\r\x1c-\x1f \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/;
+
+const API_EDGE_WHITESPACE =
+  /^[\t\n\v\f\r\x1c-\x1f \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+|[\t\n\v\f\r\x1c-\x1f \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/g;
+/* eslint-enable no-control-regex */
+
+/** Strip leading/trailing whitespace using the API's own rule (Python's `str.strip()`). */
+function stripApiWhitespace(value: string): string {
+  return value.replace(API_EDGE_WHITESPACE, "");
+}
 
 /**
  * The text of `claim` / `text`: whichever carries content, `claim` first (the
@@ -2174,6 +2186,44 @@ function normalizeSuppliedSources(
 }
 
 const MAX_REVIEW_CHECKS = 100;
+const REVIEW_CONTEXT_MAX = 1500;
+
+function isBareUrl(text: string): boolean {
+  const stripped = stripApiWhitespace(text);
+  if (!stripped || API_WHITESPACE.test(stripped)) return false;
+  const lower = stripped.toLowerCase();
+  if (!lower.startsWith("http://") && !lower.startsWith("https://")) return false;
+  try {
+    return Boolean(new URL(stripped).hostname);
+  } catch {
+    return false;
+  }
+}
+
+function resolveReviewContext(input: ReviewInput, where: string): string | undefined {
+  const raw: unknown = input.context;
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== "string") {
+    throw argumentError(`${where}: context must be a string.`, "invalid_argument", "context");
+  }
+  const trimmed = stripApiWhitespace(raw);
+  const codePoints = Array.from(trimmed).length;
+  if (codePoints === 0 || codePoints > REVIEW_CONTEXT_MAX) {
+    throw argumentError(
+      `${where}: context must be 1 to ${REVIEW_CONTEXT_MAX} characters after trimming.`,
+      "invalid_argument",
+      "context",
+    );
+  }
+  if (isBareUrl(input.text)) {
+    throw argumentError(
+      `${where}: context is not supported when text is a URL.`,
+      "conflicting_input",
+      "context",
+    );
+  }
+  return trimmed;
+}
 
 const MAX_CHECKS_ALIASES: Readonly<Record<string, string>> = {
   maxChecks: "max_checks",
@@ -3565,7 +3615,12 @@ export class Lenz {
     reviewText(input);
     const call = resolveCall(this, options, "review()");
     return asResult(
-      await this._submitReview(input, await jobIdempotencyKey(input), transportOf(call)),
+      await this._submitReview(
+        input,
+        await jobIdempotencyKey(input),
+        transportOf(call),
+        "review()",
+      ),
     );
   }
 
@@ -3573,8 +3628,13 @@ export class Lenz {
     input: ReviewInput,
     idempotencyKey: string | undefined,
     transport: Partial<SendOptions> = {},
+    where = "review()",
   ): Promise<ReviewStarted> {
     const body: Record<string, unknown> = { text: input.text };
+    const context = resolveReviewContext(input, where);
+    if (context !== undefined) {
+      body.context = context;
+    }
     if (input.language) body.language = input.language;
     // Three states: omitted or null → the credential's default URL;
     // "" → no webhook for this review; a URL → that URL.
@@ -3582,7 +3642,7 @@ export class Lenz {
       body.webhook_url = input.webhookUrl;
     }
     body.visibility = input.visibility ?? "private";
-    const maxChecks = resolveMaxChecks(input as unknown as Record<string, unknown>, "review()");
+    const maxChecks = resolveMaxChecks(input as unknown as Record<string, unknown>, where);
     if (maxChecks !== undefined) {
       body.max_checks = maxChecks;
     }
@@ -3599,7 +3659,7 @@ export class Lenz {
     if (Object.keys(escalate).length > 0) body.escalate = escalate;
     const suppliedSources = resolveSuppliedSources(
       input as unknown as Record<string, unknown>,
-      "review()",
+      where,
     );
     if (suppliedSources !== undefined) {
       body.supplied_sources = suppliedSources;
@@ -4304,7 +4364,12 @@ export class Lenz {
     const idempotencyKey = await jobIdempotencyKey(input);
     return asResult(
       await withIdempotencyKey(idempotencyKey, async () => {
-        const started = await this._submitReview(input, idempotencyKey, transportOf(call));
+        const started = await this._submitReview(
+          input,
+          idempotencyKey,
+          transportOf(call),
+          "reviewAndWait()",
+        );
         const reviewId = acceptedId("review_id", started.review_id, started);
         // The wait's clock starts once the review is accepted, as every other
         // wait's does.

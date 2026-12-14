@@ -2552,6 +2552,15 @@ export interface ReviewInput {
    */
   text: string;
   /**
+   * Optional surrounding text for disambiguation only (1 to 1,500 Unicode
+   * characters after trimming) — resolves pronouns, omitted subjects, or scope
+   * in an excerpt. Omitted or `null` sends nothing. Claims are never extracted
+   * from `context`, and it is not treated as evidence (use `suppliedSources` /
+   * `supplied_sources` for reference documents). Not supported when `text` is
+   * a URL or on `reviewFile`.
+   */
+  context?: string | null;
+  /**
    * Assessment labels that escalate to full verification. Default
    * `["False", "Mostly False", "Mixed", "No Public Record"]`; `[]` means no
    * label rule.

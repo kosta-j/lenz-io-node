@@ -28,6 +28,8 @@ export async function everyForm(client: Lenz): Promise<void> {
   await client.cancel("t", o);
   await client.usage(removes);
   await client.review({ text: "a" }, o);
+  await client.review({ text: "a", context: "Preceding paragraph." }, o);
+  await client.review({ text: "a", context: null }, o);
   await client.citecheck({ text: "a" }, o);
   await client.getCitecheck("c", o);
   await client.cancelReview("r", o);
@@ -50,6 +52,7 @@ export async function everyForm(client: Lenz): Promise<void> {
   await client.verifyBatchAndWait({ claims: [{ claim: "a" }] }, waitOpts);
   await client.wait("t", { timeoutMs: 60_000, signal, headers: { "X-A": "1" } });
   await client.reviewAndWait({ text: "a" }, { signal, maxRetries: 2, onUpdate: () => {} });
+  await client.reviewAndWait({ text: "a", context: "Preceding paragraph." }, { signal });
   await client.citecheckAndWait({ text: "a" }, { signal, headers: { "X-A": "1" } });
 
   // Namespaces.
@@ -86,3 +89,7 @@ export async function everyForm(client: Lenz): Promise<void> {
 
 // @ts-expect-error wait() takes no maxRetries (the polls keep the client's).
 export const noRetriesOnWait = (c: Lenz) => c.wait("t", { maxRetries: 1 });
+
+export const noContextOnReviewFile = (c: Lenz) =>
+  // @ts-expect-error reviewFile() does not accept context.
+  c.reviewFile(new Uint8Array([1]), { filename: "draft.docx", context: "Preceding paragraph." });
