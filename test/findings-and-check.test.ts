@@ -662,6 +662,37 @@ describe("client.check, checkAndWait, getCheck, and cancelCheck", () => {
     });
     await expect(
       client.check({
+        excludeSources: ["a.com"],
+        exclude_sources: ["b.com"],
+        items: ["a"],
+      }),
+    ).rejects.toMatchObject({
+      name: "LenzValidationError",
+      code: "conflicting_input",
+      param: "excludeSources",
+    });
+    await expect(
+      client.check({
+        excludeSources: ["ok.com", 42 as unknown as string],
+        items: ["a"],
+      }),
+    ).rejects.toMatchObject({
+      name: "LenzValidationError",
+      code: "invalid_argument",
+      param: "excludeSources[1]",
+    });
+    await expect(
+      client.check({
+        excludeSources: Array.from({ length: 21 }, (_, i) => `s${i}.example.com`),
+        items: ["a"],
+      }),
+    ).rejects.toMatchObject({
+      name: "LenzValidationError",
+      code: "invalid_argument",
+      param: "excludeSources",
+    });
+    await expect(
+      client.check({
         reviewId: "rev_1",
         suppliedSources: [{ text: "source text" }],
         items: ["a"],

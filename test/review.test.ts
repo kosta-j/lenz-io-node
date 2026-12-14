@@ -304,6 +304,134 @@ describe("review()", () => {
     expect(calls.length).toBe(beforeBadCalls);
   });
 
+  it("sends exclude_sources via either alias, omits when null/undefined, and validates before network", async () => {
+    const twenty = Array.from({ length: 20 }, (_, i) => `s${i}.example.com`);
+    const { fetch, calls } = makeFetch([
+      { status: 202, body: ACCEPTED },
+      { status: 202, body: ACCEPTED },
+      { status: 202, body: ACCEPTED },
+      { status: 202, body: ACCEPTED },
+      { status: 202, body: ACCEPTED },
+      { status: 202, body: ACCEPTED },
+      { status: 202, body: ACCEPTED },
+      { status: 202, body: ACCEPTED },
+      { status: 202, body: ACCEPTED },
+      { status: 202, body: ACCEPTED },
+      { status: 202, body: ACCEPTED },
+      { status: 202, body: ACCEPTED },
+      { status: 200, body: COMPLETED },
+    ]);
+    const client = new Lenz({ apiKey: "lenz_t", fetch });
+
+    await client.review({
+      text: DRAFT,
+      excludeSources: ["example.com", "https://blog.example.com/post", "10.1000/xyz"],
+    });
+    await client.review({ text: DRAFT, exclude_sources: ["acme.com"] });
+    await client.review({
+      text: DRAFT,
+      excludeSources: ["acme.com"],
+      exclude_sources: ["acme.com"],
+    });
+    await client.review({
+      text: DRAFT,
+      excludeSources: null,
+      exclude_sources: ["example.com"],
+    });
+    await client.review({
+      text: DRAFT,
+      excludeSources: ["example.com"],
+      exclude_sources: null,
+    });
+    await client.review({ text: DRAFT, excludeSources: [] });
+    await client.review({ text: DRAFT, excludeSources: null });
+    await client.review({ text: DRAFT, exclude_sources: null });
+    await client.review({ text: DRAFT, excludeSources: undefined });
+    await client.review({
+      text: "https://example.com/article",
+      excludeSources: ["mirror.example.com"],
+    });
+    await client.review({ text: DRAFT, excludeSources: twenty });
+    await client.reviewAndWait({ text: DRAFT, exclude_sources: ["wait.example.com"] });
+
+    expect(sentBody(calls[0]!)["exclude_sources"]).toEqual([
+      "example.com",
+      "https://blog.example.com/post",
+      "10.1000/xyz",
+    ]);
+    expect(sentBody(calls[1]!)["exclude_sources"]).toEqual(["acme.com"]);
+    expect(sentBody(calls[2]!)["exclude_sources"]).toEqual(["acme.com"]);
+    expect(sentBody(calls[3]!)["exclude_sources"]).toEqual(["example.com"]);
+    expect(sentBody(calls[4]!)["exclude_sources"]).toEqual(["example.com"]);
+    expect(sentBody(calls[5]!)["exclude_sources"]).toEqual([]);
+    expect("exclude_sources" in sentBody(calls[6]!)).toBe(false);
+    expect("exclude_sources" in sentBody(calls[7]!)).toBe(false);
+    expect("exclude_sources" in sentBody(calls[8]!)).toBe(false);
+    expect(sentBody(calls[9]!)["exclude_sources"]).toEqual(["mirror.example.com"]);
+    expect(sentBody(calls[10]!)["exclude_sources"]).toEqual(twenty);
+    expect(sentBody(calls[11]!)["exclude_sources"]).toEqual(["wait.example.com"]);
+
+    const beforeBadCalls = calls.length;
+    await expect(
+      client.review({
+        text: DRAFT,
+        excludeSources: ["a.com"],
+        exclude_sources: ["b.com"],
+      }),
+    ).rejects.toMatchObject({
+      name: "LenzValidationError",
+      code: "conflicting_input",
+      param: "excludeSources",
+      message: expect.stringMatching(/^review\(\):/),
+    });
+    await expect(
+      client.review({
+        text: DRAFT,
+        excludeSources: "a.com" as unknown as string[],
+      }),
+    ).rejects.toMatchObject({
+      name: "LenzValidationError",
+      code: "invalid_argument",
+      param: "excludeSources",
+      message: expect.stringMatching(/^review\(\):/),
+    });
+    await expect(
+      client.review({
+        text: DRAFT,
+        excludeSources: ["ok.com", 42 as unknown as string],
+      }),
+    ).rejects.toMatchObject({
+      name: "LenzValidationError",
+      code: "invalid_argument",
+      param: "excludeSources[1]",
+      message: expect.stringMatching(/^review\(\):/),
+    });
+    await expect(
+      client.review({
+        text: DRAFT,
+        excludeSources: Array.from({ length: 21 }, (_, i) => `s${i}.example.com`),
+      }),
+    ).rejects.toMatchObject({
+      name: "LenzValidationError",
+      code: "invalid_argument",
+      param: "excludeSources",
+      message: expect.stringMatching(/^review\(\):/),
+    });
+    await expect(
+      client.reviewAndWait({
+        text: DRAFT,
+        excludeSources: ["a.com"],
+        exclude_sources: ["b.com"],
+      }),
+    ).rejects.toMatchObject({
+      name: "LenzValidationError",
+      code: "conflicting_input",
+      param: "excludeSources",
+      message: expect.stringMatching(/^reviewAndWait\(\):/),
+    });
+    expect(calls.length).toBe(beforeBadCalls);
+  });
+
   it("sends an empty selector list, which means 'no rule', not 'default'", async () => {
     const { fetch, calls } = makeFetch([{ status: 202, body: ACCEPTED }]);
     const client = new Lenz({ apiKey: "lenz_t", fetch });

@@ -2027,14 +2027,32 @@ const BLANK = /^[\t\n\v\f\r\x1c-\x1f \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u20
 
 const API_WHITESPACE =
   /[\t\n\v\f\r\x1c-\x1f \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/;
-
-const API_EDGE_WHITESPACE =
-  /^[\t\n\v\f\r\x1c-\x1f \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+|[\t\n\v\f\r\x1c-\x1f \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/g;
 /* eslint-enable no-control-regex */
 
-/** Strip leading/trailing whitespace using the API's own rule (Python's `str.strip()`). */
+function isApiWhitespaceCode(code: number): boolean {
+  return (
+    code === 0x20 ||
+    (code >= 0x09 && code <= 0x0d) ||
+    (code >= 0x1c && code <= 0x1f) ||
+    code === 0x85 ||
+    code === 0xa0 ||
+    code === 0x1680 ||
+    (code >= 0x2000 && code <= 0x200a) ||
+    code === 0x2028 ||
+    code === 0x2029 ||
+    code === 0x202f ||
+    code === 0x205f ||
+    code === 0x3000
+  );
+}
+
+/** Strip leading/trailing whitespace using the API's own rule (Python's `str.strip()`), in O(n). */
 function stripApiWhitespace(value: string): string {
-  return value.replace(API_EDGE_WHITESPACE, "");
+  let start = 0;
+  let end = value.length;
+  while (start < end && isApiWhitespaceCode(value.charCodeAt(start))) start++;
+  while (end > start && isApiWhitespaceCode(value.charCodeAt(end - 1))) end--;
+  return start === 0 && end === value.length ? value : value.slice(start, end);
 }
 
 /**
@@ -2200,7 +2218,10 @@ function isBareUrl(text: string): boolean {
   }
 }
 
-function resolveReviewContext(input: ReviewInput, where: string): string | undefined {
+function resolveReviewContext(
+  input: { text: string; context?: string | null },
+  where: string,
+): string | undefined {
   const raw: unknown = input.context;
   if (raw === undefined || raw === null) return undefined;
   if (typeof raw !== "string") {
@@ -2215,7 +2236,7 @@ function resolveReviewContext(input: ReviewInput, where: string): string | undef
       "context",
     );
   }
-  if (isBareUrl(input.text)) {
+  if (typeof input.text === "string" && isBareUrl(input.text)) {
     throw argumentError(
       `${where}: context is not supported when text is a URL.`,
       "conflicting_input",
@@ -2223,6 +2244,49 @@ function resolveReviewContext(input: ReviewInput, where: string): string | undef
     );
   }
   return trimmed;
+}
+
+const INPUT_EXCLUDE_SOURCES_ALIASES: Readonly<Record<string, string>> = {
+  excludeSources: "exclude_sources",
+};
+
+const MAX_EXCLUDE_SOURCES = 20;
+
+function resolveExcludeSources(
+  input: Record<string, unknown>,
+  where: string,
+  param = "excludeSources",
+): string[] | undefined {
+  checkAliases(input, INPUT_EXCLUDE_SOURCES_ALIASES, where, nullOrUndefinedIsAbsent, param);
+  const raw = input["exclude_sources"] ?? input["excludeSources"];
+  if (raw === undefined || raw === null) return undefined;
+  if (!Array.isArray(raw)) {
+    throw argumentError(
+      `${where}: excludeSources must be an array of URLs, DOIs, or domains.`,
+      "invalid_argument",
+      param,
+    );
+  }
+  const out: string[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const item: unknown = raw[i];
+    if (typeof item !== "string") {
+      throw argumentError(
+        `${where}: ${param}[${i}] must be a string.`,
+        "invalid_argument",
+        `${param}[${i}]`,
+      );
+    }
+    out.push(item);
+  }
+  if (out.length > MAX_EXCLUDE_SOURCES) {
+    throw argumentError(
+      `${where}: excludeSources accepts at most ${MAX_EXCLUDE_SOURCES} entries.`,
+      "invalid_argument",
+      param,
+    );
+  }
+  return out;
 }
 
 const MAX_CHECKS_ALIASES: Readonly<Record<string, string>> = {
@@ -2916,7 +2980,10 @@ function checkBody(input: CheckOptions): Record<string, unknown> {
     }
     body.supplied_sources = suppliedSources;
   }
-  const excludeSources = input.excludeSources ?? input.exclude_sources;
+  const excludeSources = resolveExcludeSources(
+    input as unknown as Record<string, unknown>,
+    "check()",
+  );
   if (excludeSources !== undefined) {
     if (reviewId !== undefined) {
       throw argumentError(
@@ -3189,6 +3256,11 @@ export class Lenz {
    * Pull checkable statements (`statements[]`) out of any text, or out of a public web page,
    * Google Doc, direct PDF URL (.pdf and arxiv.org/pdf/<id>), YouTube video, direct image (.png, .jpg, .webp), or direct audio (.mp3, .m4a, .wav, .ogg, .webm) given its URL. Sync; costs 1 check per uncached call returning at least one statement (0 checks when nothing is found or served from cache), capped at 1,000 calls/account/day (shared across your API keys).
    *
+   * Pass `context` (1 to 1,500 characters after trimming) to give brief
+   * surrounding text for disambiguation only (resolving pronouns, omitted
+   * subjects, or scope in an excerpt; claims are never extracted from it).
+   * Not supported when `text` is a URL or on `extractFile`.
+   *
    * Pass `focus` to narrow the result to the statements you care about, e.g.
    * `"market size and competitors"`. A focus can only SELECT from the statements
    * the extractor found — see {@link ExtractInput.focus}.
@@ -3216,6 +3288,10 @@ export class Lenz {
     checkTimeoutMs(input.timeoutMs, "extract() input", true);
     const call = resolveCall(this, options, "extract()");
     const body: Record<string, unknown> = { text: input.text };
+    const context = resolveReviewContext(input, "extract()");
+    if (context !== undefined) {
+      body.context = context;
+    }
     if (input.language) body.language = input.language;
     // No client-side length check on `focus`: the server's 422 is the
     // contract, and a cap duplicated here would drift from it.
@@ -3663,6 +3739,13 @@ export class Lenz {
     );
     if (suppliedSources !== undefined) {
       body.supplied_sources = suppliedSources;
+    }
+    const excludeSources = resolveExcludeSources(
+      input as unknown as Record<string, unknown>,
+      where,
+    );
+    if (excludeSources !== undefined) {
+      body.exclude_sources = excludeSources;
     }
     try {
       return settled(
@@ -4475,6 +4558,13 @@ export class Lenz {
     if (suppliedSources !== undefined) {
       form.append("supplied_sources", JSON.stringify(suppliedSources));
     }
+    const excludeSources = resolveExcludeSources(
+      options as unknown as Record<string, unknown>,
+      "reviewFile()",
+    );
+    if (excludeSources !== undefined) {
+      form.append("exclude_sources", JSON.stringify(excludeSources));
+    }
 
     const call = resolveCall(this, options, "reviewFile()");
     const idempotencyKey = await jobIdempotencyKey(options);
@@ -4562,6 +4652,8 @@ export class Lenz {
           endPage: options.endPage,
           suppliedSources: options.suppliedSources,
           supplied_sources: options.supplied_sources,
+          excludeSources: options.excludeSources,
+          exclude_sources: options.exclude_sources,
           idempotency: options.idempotency,
           idempotencyKey,
           signal: options.signal,
