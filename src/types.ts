@@ -1233,6 +1233,13 @@ export interface ExtractInput {
    */
   text: string;
   /**
+   * Optional surrounding text for disambiguation only (1 to 1,500 Unicode
+   * characters after trimming) — resolves pronouns, omitted subjects, or scope
+   * in an excerpt. Omitted or `null` sends nothing. Claims are never extracted
+   * from `context`. Not supported when `text` is a URL or on `extractFile`.
+   */
+  context?: string | null;
+  /**
    * Language the claims are written in (ISO 639-1). Omit for English
    * (default). Or `"auto"`: the claims are written in the language of the
    * text (of the fetched page when `text` is a single URL); a short or
@@ -2552,6 +2559,15 @@ export interface ReviewInput {
    */
   text: string;
   /**
+   * Optional surrounding text for disambiguation only (1 to 1,500 Unicode
+   * characters after trimming) — resolves pronouns, omitted subjects, or scope
+   * in an excerpt. Omitted or `null` sends nothing. Claims are never extracted
+   * from `context`, and it is not treated as evidence (use `suppliedSources` /
+   * `supplied_sources` for reference documents). Not supported when `text` is
+   * a URL or on `reviewFile`.
+   */
+  context?: string | null;
+  /**
    * Assessment labels that escalate to full verification. Default
    * `["False", "Mostly False", "Mixed", "No Public Record"]`; `[]` means no
    * label rule.
@@ -2627,6 +2643,10 @@ export interface ReviewInput {
   supplied_sources?: SuppliedSource[];
   /** Alias for `supplied_sources`. */
   suppliedSources?: SuppliedSource[];
+  /** URLs, DOIs, or bare domains (up to 20) to exclude from fact-check web-search evidence. */
+  excludeSources?: string[] | null;
+  /** Snake_case alias for `excludeSources`. */
+  exclude_sources?: string[] | null;
 }
 
 export type ReviewOptions = ReviewInput;
@@ -2940,6 +2960,10 @@ export interface ReviewFileOptions extends RequestOptions {
   suppliedSources?: SuppliedSource[];
   /** Alias for `suppliedSources`. */
   supplied_sources?: SuppliedSource[];
+  /** URLs, DOIs, or bare domains (up to 20) to exclude from fact-check web-search evidence. */
+  excludeSources?: string[] | null;
+  /** Snake_case alias for `excludeSources`. */
+  exclude_sources?: string[] | null;
   /** Webhook URL for `review.completed` / `review.failed` notifications. */
   webhookUrl?: string;
   /** Applied to every escalated verification. Default `"private"`. */

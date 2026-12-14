@@ -12,8 +12,11 @@ import type {
   Confidence,
   ConfidenceBand,
   Depth,
+  ExtractInput,
   LenzLogger,
   LenzOptions,
+  ReviewFileOptions,
+  ReviewInput,
   Verdict,
   VerdictLabel,
   Verification,
@@ -66,6 +69,30 @@ describe("B6: verdict and confidence name their values", () => {
     expectTypeOf<Browser.Depth>().toEqualTypeOf<Depth>();
     expectTypeOf<Browser.LenzLogger>().toEqualTypeOf<LenzLogger>();
     expectTypeOf<LenzOptions["logger"]>().toEqualTypeOf<LenzLogger | undefined>();
+    expectTypeOf<ReviewInput["context"]>().toEqualTypeOf<string | null | undefined>();
+    expectTypeOf<Browser.ReviewInput["context"]>().toEqualTypeOf<string | null | undefined>();
+    expectTypeOf<ReviewInput["excludeSources"]>().toEqualTypeOf<string[] | null | undefined>();
+    expectTypeOf<ReviewInput["exclude_sources"]>().toEqualTypeOf<string[] | null | undefined>();
+    expectTypeOf<Browser.ReviewInput["excludeSources"]>().toEqualTypeOf<
+      string[] | null | undefined
+    >();
+    expectTypeOf<Browser.ReviewInput["exclude_sources"]>().toEqualTypeOf<
+      string[] | null | undefined
+    >();
+    expectTypeOf<ReviewFileOptions["excludeSources"]>().toEqualTypeOf<
+      string[] | null | undefined
+    >();
+    expectTypeOf<ReviewFileOptions["exclude_sources"]>().toEqualTypeOf<
+      string[] | null | undefined
+    >();
+    expectTypeOf<Browser.ReviewFileOptions["excludeSources"]>().toEqualTypeOf<
+      string[] | null | undefined
+    >();
+    expectTypeOf<Browser.ReviewFileOptions["exclude_sources"]>().toEqualTypeOf<
+      string[] | null | undefined
+    >();
+    expectTypeOf<ExtractInput["context"]>().toEqualTypeOf<string | null | undefined>();
+    expectTypeOf<Browser.ExtractInput["context"]>().toEqualTypeOf<string | null | undefined>();
     const logger: LenzLogger = console;
     expect(typeof logger.info).toBe("function");
   });

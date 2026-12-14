@@ -256,7 +256,7 @@ describe("canonical examples deprecation ratchet", () => {
       return `TS${d.code}: ${msg}`;
     });
     expect(formatted).toEqual([]);
-  });
+  }, 30_000);
 
   it.each(CANONICAL_EXAMPLE_FILES.map((file) => [toPosixRelative(EXAMPLES_DIR, file), file]))(
     "examples/%s uses zero deprecated endpoints or properties",

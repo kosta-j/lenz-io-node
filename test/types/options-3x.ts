@@ -21,6 +21,8 @@ export async function everyForm(client: Lenz): Promise<void> {
   await client.verify({ claim: "a" }, o);
   await client.verifyBatch({ claims: [{ claim: "a" }] }, o);
   await client.extract({ text: "a" }, o);
+  await client.extract({ text: "a", context: "Preceding paragraph." }, o);
+  await client.extract({ text: "a", context: null }, o);
   await client.assess({ claim: "a" }, { signal });
   await client.select("t", { claims: ["a"] }, o);
   const status: GetStatusOptions = { ...o, deadlineAt: Date.now() + 1_000 };
@@ -28,6 +30,24 @@ export async function everyForm(client: Lenz): Promise<void> {
   await client.cancel("t", o);
   await client.usage(removes);
   await client.review({ text: "a" }, o);
+  await client.review({ text: "a", context: "Preceding paragraph." }, o);
+  await client.review({ text: "a", context: null }, o);
+  await client.review({ text: "a", excludeSources: ["example.com"] }, o);
+  await client.review({ text: "a", exclude_sources: ["example.com"] }, o);
+  await client.review({ text: "a", excludeSources: null, exclude_sources: null }, o);
+  await client.reviewFile(new Uint8Array([1]), {
+    filename: "draft.docx",
+    excludeSources: ["example.com"],
+  });
+  await client.reviewFile(new Uint8Array([1]), {
+    filename: "draft.docx",
+    exclude_sources: ["example.com"],
+  });
+  await client.reviewFile(new Uint8Array([1]), {
+    filename: "draft.docx",
+    excludeSources: null,
+    exclude_sources: null,
+  });
   await client.citecheck({ text: "a" }, o);
   await client.getCitecheck("c", o);
   await client.cancelReview("r", o);
@@ -50,6 +70,14 @@ export async function everyForm(client: Lenz): Promise<void> {
   await client.verifyBatchAndWait({ claims: [{ claim: "a" }] }, waitOpts);
   await client.wait("t", { timeoutMs: 60_000, signal, headers: { "X-A": "1" } });
   await client.reviewAndWait({ text: "a" }, { signal, maxRetries: 2, onUpdate: () => {} });
+  await client.reviewAndWait({ text: "a", context: "Preceding paragraph." }, { signal });
+  await client.reviewAndWait({ text: "a", excludeSources: ["example.com"] }, { signal });
+  await client.reviewFileAndWait(new Uint8Array([1]), {
+    filename: "draft.docx",
+    excludeSources: ["example.com"],
+    exclude_sources: ["example.com"],
+    signal,
+  });
   await client.citecheckAndWait({ text: "a" }, { signal, headers: { "X-A": "1" } });
 
   // Namespaces.
@@ -86,3 +114,11 @@ export async function everyForm(client: Lenz): Promise<void> {
 
 // @ts-expect-error wait() takes no maxRetries (the polls keep the client's).
 export const noRetriesOnWait = (c: Lenz) => c.wait("t", { maxRetries: 1 });
+
+export const noContextOnReviewFile = (c: Lenz) =>
+  // @ts-expect-error reviewFile() does not accept context.
+  c.reviewFile(new Uint8Array([1]), { filename: "draft.docx", context: "Preceding paragraph." });
+
+export const noContextOnExtractFile = (c: Lenz) =>
+  // @ts-expect-error extractFile() does not accept context.
+  c.extractFile(new Uint8Array([1]), { filename: "draft.docx", context: "Preceding paragraph." });

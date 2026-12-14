@@ -417,6 +417,138 @@ describe("reviewFile()", () => {
     expect(errRange).toBeInstanceOf(LenzValidationError);
     expect(errRange.param).toBe("startPage");
   });
+
+  it("serializes excludeSources / exclude_sources as JSON form field and validates before network", async () => {
+    const { fetch, calls } = makeFetch([
+      { status: 202, body: { review_id: "r1", status: "queued" } },
+      { status: 202, body: { review_id: "r2", status: "queued" } },
+      { status: 202, body: { review_id: "r3", status: "queued" } },
+      { status: 202, body: { review_id: "r4", status: "queued" } },
+      { status: 202, body: { review_id: "r5", status: "queued" } },
+      { status: 202, body: { review_id: "r6", status: "queued" } },
+    ]);
+    const client = new Lenz({ apiKey: "lenz_t", fetch });
+    const bytes = new Uint8Array([1, 2, 3]);
+
+    await client.reviewFile(bytes, {
+      filename: "report.docx",
+      excludeSources: ["example.com", "10.1000/xyz"],
+    });
+    await client.reviewFile(bytes, {
+      filename: "report.docx",
+      exclude_sources: ["acme.com"],
+    });
+    await client.reviewFile(bytes, {
+      filename: "report.docx",
+      excludeSources: ["same.com"],
+      exclude_sources: ["same.com"],
+    });
+    await client.reviewFile(bytes, {
+      filename: "report.docx",
+      excludeSources: [],
+    });
+    await client.reviewFile(bytes, {
+      filename: "report.docx",
+      excludeSources: null,
+    });
+    await client.reviewFile(bytes, { filename: "report.docx" });
+
+    expect((calls[0]!.init.body as FormData).get("exclude_sources")).toBe(
+      JSON.stringify(["example.com", "10.1000/xyz"]),
+    );
+    expect((calls[1]!.init.body as FormData).get("exclude_sources")).toBe(
+      JSON.stringify(["acme.com"]),
+    );
+    expect((calls[2]!.init.body as FormData).get("exclude_sources")).toBe(
+      JSON.stringify(["same.com"]),
+    );
+    expect((calls[3]!.init.body as FormData).get("exclude_sources")).toBe("[]");
+    expect((calls[4]!.init.body as FormData).has("exclude_sources")).toBe(false);
+    expect((calls[5]!.init.body as FormData).has("exclude_sources")).toBe(false);
+
+    const beforeBadCalls = calls.length;
+    await expect(
+      client.reviewFile(bytes, {
+        filename: "report.docx",
+        excludeSources: ["a.com"],
+        exclude_sources: ["b.com"],
+      }),
+    ).rejects.toMatchObject({
+      name: "LenzValidationError",
+      code: "conflicting_input",
+      param: "excludeSources",
+    });
+    await expect(
+      client.reviewFile(bytes, {
+        filename: "report.docx",
+        excludeSources: "a.com" as unknown as string[],
+      }),
+    ).rejects.toMatchObject({
+      name: "LenzValidationError",
+      code: "invalid_argument",
+      param: "excludeSources",
+    });
+    await expect(
+      client.reviewFile(bytes, {
+        filename: "report.docx",
+        excludeSources: ["a.com", 99 as unknown as string],
+      }),
+    ).rejects.toMatchObject({
+      name: "LenzValidationError",
+      code: "invalid_argument",
+      param: "excludeSources[1]",
+    });
+    await expect(
+      client.reviewFile(bytes, {
+        filename: "report.docx",
+        excludeSources: Array.from({ length: 21 }, (_, i) => `s${i}.com`),
+      }),
+    ).rejects.toMatchObject({
+      name: "LenzValidationError",
+      code: "invalid_argument",
+      param: "excludeSources",
+    });
+    expect(calls.length).toBe(beforeBadCalls);
+  });
+
+  it("forwards both excludeSources and exclude_sources through reviewFileAndWait", async () => {
+    const { fetch, calls } = makeFetch([
+      { status: 202, body: { review_id: "442b6aa9", status: "queued" } },
+      { status: 200, body: COMPLETED },
+      { status: 202, body: { review_id: "442b6aa9", status: "queued" } },
+      { status: 200, body: COMPLETED },
+    ]);
+    const client = new Lenz({ apiKey: "lenz_t", fetch });
+    const bytes = new Uint8Array([1, 2, 3]);
+
+    await client.reviewFileAndWait(bytes, {
+      filename: "report.docx",
+      excludeSources: ["camel.example.com"],
+    });
+    await client.reviewFileAndWait(bytes, {
+      filename: "report.docx",
+      exclude_sources: ["snake.example.com"],
+    });
+
+    expect((calls[0]!.init.body as FormData).get("exclude_sources")).toBe(
+      JSON.stringify(["camel.example.com"]),
+    );
+    expect((calls[2]!.init.body as FormData).get("exclude_sources")).toBe(
+      JSON.stringify(["snake.example.com"]),
+    );
+
+    await expect(
+      client.reviewFileAndWait(bytes, {
+        filename: "report.docx",
+        excludeSources: ["a.com"],
+        exclude_sources: ["b.com"],
+      }),
+    ).rejects.toMatchObject({
+      name: "LenzValidationError",
+      code: "conflicting_input",
+      param: "excludeSources",
+    });
+  });
 });
 
 describe("reviewFileAndWait()", () => {
