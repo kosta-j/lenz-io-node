@@ -26,7 +26,7 @@ const README_PATH = join(REPO_ROOT, "README.md");
  * Dedicated legacy examples that intentionally demonstrate deprecated endpoints.
  * Paths are POSIX-style relative to `examples/`.
  */
-const LEGACY_EXAMPLES = new Set<string>(["core/async-poll.ts", "core/verify-batch.ts"]);
+const LEGACY_EXAMPLES = new Set<string>(["core/verify-batch.ts"]);
 
 const DEPRECATED_ENDPOINTS = new Set<string>([
   "assess",
@@ -53,6 +53,8 @@ const DEPRECATED_PROPERTIES = new Set<string>([
   "more_claims",
   "more_claim_locations",
   "more_citations",
+  "suggestRewrite",
+  "suggest_rewrite",
 ]);
 
 const CANONICAL_README_SECTIONS = new Set<string>([

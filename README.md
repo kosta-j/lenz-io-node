@@ -172,12 +172,12 @@ the review filtered to the requested triage buckets.
 **Listing reviews.** List your reviews, newest first, paginated or across all pages:
 
 ```ts
-// One page (default 20, up to 100):
-const page = await client.listReviews({ page: 1, pageSize: 20 });
+// One page (default 20, up to 100), optionally filtered by status or createdAfter:
+const page = await client.listReviews({ page: 1, pageSize: 20, status: "completed" });
 console.log(page.items, page.total);
 
 // Or iterate across all pages:
-for await (const r of client.listAllReviews({ pageSize: 50 })) {
+for await (const r of client.listAllReviews({ pageSize: 50, status: "completed" })) {
   console.log(r.review_id, r.status);
 }
 ```
@@ -233,7 +233,7 @@ const check = await client.checkAndWait({
   items: (extracted.statements ?? []).slice(0, 20),
   context: "General astronomy and physics statements",
   excludeSources: ["example-blog.com"],
-  suggestRewrite: true,
+  suggestEdits: true,
 });
 for (const f of check.findings) {
   console.log(f.verifier, f.verdict, f.confidence, f.statement);
@@ -316,7 +316,7 @@ for (let i = 0; i < statements.length; i += 20) {
     verifier: "fact",
     items: statements.slice(i, i + 20),
     language: out.language,
-    suggestRewrite: true,
+    suggestEdits: true,
   });
   findings.push(...batch.findings);
 }
@@ -392,13 +392,14 @@ work and are deprecated. A citation pair's own enumerable keys are read, as
 when it is serialized. Giving both spellings of a field with different values
 throws the local argument error (`LenzValidationError`) naming both before anything is sent.)
 
-- **`client.review({ text, maxChecks, suggestEdits, ... })`** / **`client.reviewAndWait(...)`** → `ReviewStarted` / `ReviewFull`. Review plain text (up to 150,000 chars) or a public `http(s)` URL across `fact`, `citation`, `math`, and `logic` verifiers; returns `result`, `findings[]`, `stats`, `warnings[]`, `unchecked[]`, and `suggestion` (`rewrite` and `edits`).
-- **`client.reviewFile(file, options)`** / **`client.reviewFileAndWait(file, options)`** → `ReviewStarted` / `ReviewFull`. Upload a `.docx`, `.pdf` (optional 1-indexed `startPage` / `endPage`), image (`.png`, `.jpg`, `.webp`), or audio recording (`.mp3`, `.m4a`, `.wav`, `.ogg`, `.webm`) up to 10 MB, including `visual` checks on `.docx` / `.pdf` figures and tables.
-- **`client.getReview(reviewId, { triage })`**, **`client.waitForReview(reviewId)`**, **`client.listReviews({ page, pageSize })`** / **`client.listAllReviews({ pageSize })`**, **`client.exportReview(reviewId, { format })`**, **`client.cancelReview(reviewId)`**, **`client.deleteReview(reviewId)`** → retrieve, paginate, export (`.docx` or `.pdf`), stop, or delete reviews.
+- **`client.review({ text, verifiers, maxChecks, suggestEdits, ... })`** / **`client.reviewAndWait(...)`** → `ReviewStarted` / `ReviewFull`. Review plain text (up to 150,000 chars) or a public `http(s)` URL across `fact`, `citation`, `math`, and `logic` verifiers (pass `verifiers` to run a subset); returns `result`, `findings[]`, `stats`, `warnings[]`, `unchecked[]`, and `suggestion` (`rewrite` and `edits`).
+- **`client.reviewFile(file, { verifiers, ... })`** / **`client.reviewFileAndWait(file, { verifiers, ... })`** → `ReviewStarted` / `ReviewFull`. Upload a `.docx`, `.pdf` (optional 1-indexed `startPage` / `endPage`), image (`.png`, `.jpg`, `.webp`), or audio recording (`.mp3`, `.m4a`, `.wav`, `.ogg`, `.webm`) up to 10 MB, including `visual` checks on `.docx` / `.pdf` figures and tables. Pass `verifiers` to run a subset.
+- **`client.getReview(reviewId, { triage })`**, **`client.waitForReview(reviewId)`**, **`client.listReviews({ page, pageSize, status, createdAfter })`** / **`client.listAllReviews({ pageSize, status, createdAfter })`**, **`client.exportReview(reviewId, { format })`**, **`client.cancelReview(reviewId)`**, **`client.deleteReview(reviewId)`** → retrieve, filter and paginate, export (`.docx` or `.pdf`), stop, or delete reviews.
 - **`client.extract({ text, focus, locate, language })`** → `ExtractedClaims` (`statements[]`). Costs 1 check per uncached call returning ≥1 statement (0 checks when empty or cached), capped at 1,000 calls/account/day. `text` can be prose or a single public `http(s)` URL (web page, Google Doc, direct PDF URL, YouTube video, direct image, or direct audio). Waits up to 150s per attempt by default — see [Steering extract](#steering-extract).
 - **`client.extractFile(file, options)`** → `ExtractedClaims` (`statements[]`). Same check pricing and 1,000/day cap (20 uploads/hour). Upload `.docx`, `.pdf` (optional `startPage` / `endPage`), `.png`, `.jpg`, `.webp`, `.mp3`, `.m4a`, `.wav`, `.ogg`, or `.webm` up to 10 MB.
-- **`client.check({ verifier, items, context, excludeSources, reviewId, ... })`** / **`client.checkAndWait(...)`** → `CheckResult` (`findings[]`). Run `fact`, `citation`, `math`, or `logic` on 1 to 20 items (`200` when synchronous, `202` queued when async). Read or stop async checks with **`client.getCheck(checkId)`** and **`client.cancelCheck(checkId)`**.
-- **`client.usage()`** → `Usage`. Your check balance (`credits.remaining`, `credits.extra`, `credits.resets_at`), per-action check prices (`costs`: 1 check per action across `verify`, `assess`, `citation`, `math`, `visual`, `logic`, and `extract`), daily `extract` counter (`extract.calls_today`, `extract.daily_limit`), and `has_webhook_secret`. (Wire keys keep the `credits` name; `cost_options` is legacy `2026-05-13` only.) See [Checks](#checks).
+- **`client.check({ verifier, items, context, excludeSources, reviewId, ... })`** / **`client.checkAndWait(...)`** → `CheckResult` (`findings[]`). Run `fact`, `citation`, `math`, or `logic` on 1 to 20 items (`200` when synchronous, `202` queued when async). Read or stop async checks with **`client.getCheck(checkId)`** and **`client.cancelCheck(checkId)`**; list or delete checks with **`client.listChecks(...)`** and **`client.deleteCheck(checkId)`**.
+- **`client.listCertificates(...)`** / **`client.getCertificate(certificateId)`** → list your warranty certificates, or download one by certificate id. See [Coverage reasons](#coverage-reasons).
+- **`client.usage()`** → `Usage`. Your check balance (`credits.remaining`, `credits.extra`, `credits.resets_at`), per-action check prices (`costs`: 1 check per action across `fact`, `citation`, `math`, `visual`, `logic`, and `extract`, plus legacy `verify` and `assess`), daily `extract` counter (`extract.calls_today`, `extract.daily_limit`), and `has_webhook_secret`. (Wire keys keep the `credits` name; `cost_options` is legacy `2026-05-13` only.) See [Checks](#checks).
 - **Legacy methods (supported for backward compatibility):** `client.assess(...)`, `client.verify(...)`, `client.verifyAndWait(...)`, `client.wait(task)`, `client.verifyBatch(...)`, `client.verifyBatchAndWait(...)`, `client.select(taskId, ...)`, `client.getStatus(taskId)`, `client.cancel(taskId)`, `client.verifications.{list,listAll,get,getCertificate,delete}(...)`, `client.citecheck(...)`, `client.citecheckAndWait(...)`, `client.getCitecheck(citecheckId)`, and `client.cancelCitecheck(citecheckId)`. All API submissions default to `private` visibility (`unlisted` shares by link); verdict caches are strictly scoped per account.
 
 ## Polling without webhooks
@@ -413,16 +414,15 @@ const completed = await client.checkAndWait({
 });
 
 // Or submit first and poll GET /checks/{id} yourself:
-let cur = await client.check({ verifier: "fact", items: ["Sharks don't get cancer"] });
+let cur = await client.check({ verifier: "fact", items: ["Sharks don't get cancer"], wait: false });
 while (cur.status === "queued" || cur.status === "running" || cur.status === "verifying") {
   await new Promise((r) => setTimeout(r, (cur.poll_after_seconds ?? 2) * 1000));
   cur = await client.getCheck(cur.check_id);
 }
 
-// Or for a legacy /verify task:
-const task = await client.verify({ claim: "Sharks don't get cancer" }); // async
-const verification = await client.wait(task); // blocks
-console.log(verification.verdict, verification.lenz_score);
+// Or submit a document review and poll GET /reviews/{id}:
+const started = await client.review({ text: draft });
+const review = await client.waitForReview(started.review_id);
 ```
 
 To run several claims in parallel, submit a batch and wait on all of them.
@@ -490,10 +490,6 @@ is retried like any other request.
 ```ts
 const review = await client.cancelReview(reviewId); // the review, as getReview returns it
 const check = await client.cancelCheck(checkId); // the check, as getCheck returns it
-const citecheck = await client.cancelCitecheck(citecheckId); // the citecheck, as getCitecheck returns it
-
-const accepted = await client.verify({ claim: "..." });
-const out = await client.cancel(accepted.task_id); // { task_id, cancelled, status }
 ```
 
 - **`cancelReview(reviewId)`** stops the review and any running verification tasks it started, returning the full view with `status: "cancelled"`; a review that had already finished is returned unchanged. A review's internal verification tasks cannot be cancelled on their own: `cancel` on one throws a `LenzError` with `statusCode` 409 and `code` `"use_review_cancel"` (not retryable). Cancel the review instead.
@@ -639,13 +635,14 @@ A fact check can finish when no public record in the evidence settles the statem
 score (`lenz_score: null` on `/verify`), and a `confidence` band string (`"medium"` or `"low"` on initial triage; `suggestion` / `suggested_rewrite` is `null`). It is an answer, not an error — and it does not make the statement false. On legacy `/verify` responses, `VerificationVerdict` names the six values, `Verdict` adds the deprecated `"Error"`, and `VerdictLabel` stays the five scored labels:
 
 ```ts
-import { hasScore, isNoPublicRecord } from "lenz-io";
+import { isNoPublicRecord } from "lenz-io";
 
-const v = await client.verifyAndWait({ claim });
-if (isNoPublicRecord(v)) {
-  console.log("No public record of this:", v.executive_summary); // not an error, not a score
-} else if (hasScore(v)) {
-  console.log(v.verdict, v.lenz_score); // lenz_score is a number here
+const check = await client.checkAndWait({ verifier: "fact", items: [statement] });
+const finding = check.findings[0];
+if (isNoPublicRecord(finding)) {
+  console.log("No public record of this:", finding?.rationale); // not an error, triage is "review"
+} else {
+  console.log(finding?.verdict, finding?.confidence);
 }
 ```
 
@@ -664,6 +661,7 @@ Since 3.0 the SDK asks for API version `2026-10-11` (`X-Lenz-API-Version`) and r
 | `review` / `check` → `findings` (`Finding[]`)                                                                    | `issues`, `claims`, `citations`, `citation_issues`               |
 | `review` → `unchecked` (`UncheckedItem[]`)                                                                       | `more_claims`, `more_claim_locations`, `more_citations`          |
 | `review` input `maxChecks` (`0..100`, default `30`)                                                              | `escalate`, `maxAssessments`, `maxVerifications`, `maxCitations` |
+| `check` input `suggestEdits`                                                                                     | `suggestRewrite`                                                 |
 | `extract` → `statements` (`[{ statement, positions }]`)                                                          | `claims`, `claim`, `identified_claims`, `locations`              |
 | `finding.status` / `assess` row `status` (`completed` \| `failed`)                                               | `verdict === "Error"`                                            |
 | `failure` (`code`, `detail`, `hint`, ...)                                                                        | `error`, `error_code`, `failure_reason`, row `hint`              |
@@ -679,13 +677,13 @@ On an eligible business plan (`Pro` or `Scale`; see full warranty terms and cond
 - **`finding.fact.coverage`** (`Coverage | null | undefined`) on completed `fact` findings in `POST /api/v1/check`, `GET /api/v1/checks/{check_id}`, `GET /api/v1/reviews/{review_id}`, and the `review.completed` / `check.completed` webhooks (`null` or absent for non-owners reading a shared review; never present on `citation`, `math`, `visual`, or `logic` findings).
 - **`verification.coverage`** on legacy `/verify` responses (`verifyAndWait`, `verifications.get`, `verification.completed`).
 
-Completed fact checks — whether settled directly or escalated through the full four-stage pipeline — can issue a signed warranty certificate when all gate conditions are met (paid `Pro` or `Scale` plan, `Accurate` / `Inaccurate` — legal enum `True` / `False` — at high confidence, at least three distinct source domains, a majority of voting reviewers citing verified sources, no `suppliedSources`, no degradation, and non-zero retention). Download the signed certificate directly from `coverage.certificate_url` (or via `client.verifications.getCertificate(verificationId)` on a `/verify` verification id) and check the record offline without Lenz.
+Completed fact checks — whether settled directly or escalated through the full four-stage pipeline — can issue a signed warranty certificate when all gate conditions are met (paid `Pro` or `Scale` plan, `Accurate` / `Inaccurate` — legal enum `True` / `False` — at high confidence, at least three distinct source domains, a majority of voting reviewers citing verified sources, no `suppliedSources`, no degradation, and non-zero retention). Download the signed certificate directly from `coverage.certificate_url`, or via `client.getCertificate(certificateId)` (find ids with `client.listCertificates(...)`; on a legacy `/verify` verification id, use `client.verifications.getCertificate(verificationId)`), and check the record offline without Lenz.
 
 When `coverage.status` is `"uncovered"`, `coverage.reasons` lists why from the closed `CoverageReason` set: `plan`, `account`, `verdict`, `quality`, `withdrawn`, `issue_failed` (plus `depth` on historical records predating unified fact-check coverage). `account` means certificate issuance is turned off on the account; checks that already hold a certificate keep it.
 
 ### Suggested rewrite
 
-On `/review` and `/check`, proposed corrections appear on `finding.suggestion` (`suggestion.rewrite` for the standalone corrected statement, and `suggestion.edits` for minimal code-point span replacements when `suggestEdits: true` was passed to `/review`). On legacy `/verify` responses, `verification.suggested_rewrite` carries the standalone rewrite (`assess` rows carry `row.suggested_rewrite` when `suggestRewrite: true`). Rewrites are not verified themselves: review them or run them through `client.checkAndWait({ verifier: "fact", items: [rewrite] })` before publishing.
+Pass `suggestEdits: true` to `/review` or `/check` to get proposed corrections on `finding.suggestion`: `suggestion.rewrite` carries the standalone corrected statement, and `suggestion.edits` carries minimal code-point span replacements on `/review` and on `/check` calls linked to a review with `reviewId`. On legacy `/verify` responses, `verification.suggested_rewrite` carries the standalone rewrite (`assess` rows carry `row.suggested_rewrite` when `suggestRewrite: true`). Rewrites are not verified themselves: review them or run them through `client.checkAndWait({ verifier: "fact", items: [rewrite] })` before publishing.
 
 ### Webhooks
 
@@ -774,7 +772,9 @@ app.post("/lenz-webhook", express.raw({ type: "application/json" }), (req, res) 
     // Fires once the qualified RFC 3161 timestamp lands on a warranty certificate.
     // Pipelines that require warranty cover in force before publishing gate on
     // this event (carries event.coverage, e.g. event.coverage.certificate_id).
-    recordTimestampedCertificate(event.coverage.certificate_id);
+    recordTimestampedCertificate(event.certificateId ?? event.coverage.certificate_id);
+  } else if (isEvent(event, "certificate.withdrawn")) {
+    markCertificateWithdrawn(event.certificateId ?? event.coverage.certificate_id);
   } else if (isEvent(event, "verification.completed")) {
     const r = event.verification.result;
     // r.verdict, r.lenz_score, r.confidence, ...
@@ -804,6 +804,7 @@ Supported webhook events mapped by `LenzWebhooks` and `isEvent`:
 - **`review.completed`**, **`review.failed`**, **`review.cancelled`** (`ReviewCompleted`, `ReviewFailed`, `ReviewCancelled`) — carry `reviewId`, `eventId`, and the full `review` (`ReviewFull`, as `client.getReview` returns it). Fact checks inside a review fire no separate `verification.*` events.
 - **`check.completed`**, **`check.failed`**, **`check.cancelled`** (`CheckCompleted`, `CheckFailed`, `CheckCancelled`) — carry `checkId`, `eventId`, and the full `check` (`CheckResult`, as `client.getCheck` returns it).
 - **`certificate.timestamped`** (`CertificateTimestamped`) — fires when the qualified RFC 3161 timestamp anchor lands on a warranty certificate. Carries `coverage` (`Coverage`, including `certificate_id` and `certificate_url`) rather than a verification result. Because the warranty terms ([lenz.io/warranty](https://lenz.io/warranty)) require the certificate's timestamp to precede publication or delivery, automated publishing pipelines that rely on warranty cover should gate publication on `certificate.timestamped` rather than `completed`.
+- **`certificate.withdrawn`** (`CertificateWithdrawn`) — fires when a warranty certificate is withdrawn.
 - **Legacy events:** `verification.completed`, `verification.failed`, `verification.cancelled`, `verification.needs_input`, and `citecheck.completed`, `citecheck.failed`, `citecheck.cancelled`.
 
 Dedupe deliveries on `eventId`, which stays stable across retries while `attempt` increments.
@@ -834,7 +835,7 @@ u.credits.remaining; // 1185 — checks remaining in the account's balance (wire
 u.credits.extra; // 120 — the non-expiring part (signup/invitation grants and top-ups)
 u.credits.resets_at; // when the monthly allowance refills, or null
 
-u.costs["verify"]; // 1 check per fact check
+u.costs["fact"]; // 1 check per fact check
 u.costs["citation"]; // 1 check per checked citation
 u.costs["math"]; // 1 check per standalone /check item; inside /review, 1 per surfaced issue
 u.costs["extract"]; // 1 check per uncached /extract returning >= 1 statement
@@ -873,7 +874,7 @@ import {
 } from "lenz-io";
 
 try {
-  await client.verifyAndWait({ claim: "..." });
+  await client.checkAndWait({ verifier: "fact", items: ["..."] });
 } catch (exc) {
   if (exc instanceof LenzQuotaExceededError) {
     // HTTP 402. Out of checks — retrying will not clear it.
@@ -906,7 +907,11 @@ try {
     // (LenzRequestTimeoutError, a subclass) one attempt ran past timeoutMs.
     // exc.cause is the underlying fetch error. The request may have reached
     // the server: resend with the same key so it cannot run twice.
-    await client.verifyAndWait({ claim: "...", idempotencyKey: exc.idempotencyKey });
+    await client.checkAndWait({
+      verifier: "fact",
+      items: ["..."],
+      idempotencyKey: exc.idempotencyKey,
+    });
   } else if (exc instanceof LenzUpstreamUnavailableError) {
     // HTTP 503, code "upstream_unavailable" (model/search providers
     // exhausted) or "capacity" (submissions shed at the door). Nothing was
@@ -1186,30 +1191,25 @@ add a `LenzQuotaExceededError` case.
 
 ## Resuming a verification
 
-If a `verifyAndWait` call exceeds its `timeoutMs` (default 300000) or your
-process dies mid-poll, the pipeline keeps running. The exception carries the
-`taskId`:
+If a `checkAndWait` call exceeds its `timeoutMs` (default 600000) or your
+process dies mid-poll, the check keeps running. The exception carries the
+`checkId`:
 
 ```ts
-import { LenzTimeoutError } from "lenz-io";
+import { CheckTimeoutError } from "lenz-io";
 
 try {
-  await client.verifyAndWait({ claim: "..." }, { timeoutMs: 30000 });
+  await client.checkAndWait({ verifier: "fact", items: ["..."] }, { timeoutMs: 30000 });
 } catch (exc) {
-  if (exc instanceof LenzTimeoutError) {
-    console.error("resume later via:", exc.taskId);
+  if (exc instanceof CheckTimeoutError) {
+    console.error("resume later via:", exc.checkId);
   }
 }
 
-// Later (different process / restart) — block on the same task_id:
-const verification = await client.wait("tsk_abc123");
-console.log(verification.verdict, verification.lenz_score);
-
-// ...or do a single non-blocking poll yourself (a `completed` status with no
-// `result` throws LenzInvalidResponseError; an expired one, LenzGoneError):
-const status = await client.getStatus("tsk_abc123");
-if (status.status === "completed") {
-  console.log(status.result?.verdict, status.result?.lenz_score);
+// Later (different process / restart) — do a single non-blocking poll yourself:
+const check = await client.getCheck("chk_abc123");
+if (check.status === "completed") {
+  console.log(check.result, check.findings);
 }
 ```
 
@@ -1223,7 +1223,7 @@ read of one — `getReview`, `getCheck`, `verifications.get`, or `wait` / `getSt
 import { LenzGoneError } from "lenz-io";
 
 try {
-  await client.verifications.get("a1b2c3d4");
+  await client.getReview("a1b2c3d4");
 } catch (exc) {
   if (exc instanceof LenzGoneError) {
     console.error(exc.code, exc.purgedAt); // "purged", "2026-10-01T09:00:00+00:00"
@@ -1468,8 +1468,8 @@ or merged into the options object it already takes (the waits' options,
 `getReview`'s `{ triage }`, `verifications.list`'s `{ page, pageSize }`):
 
 ```ts
-await client.assess({ claim }, { timeoutMs: 120_000, maxRetries: 0 });
-await client.verify({ claim }, { signal, headers: { "X-Trace-Id": traceId } });
+await client.check({ verifier: "fact", items: [statement] }, { timeoutMs: 120_000, maxRetries: 0 });
+await client.review({ text: draft }, { signal, headers: { "X-Trace-Id": traceId } });
 await client.getReview(reviewId, { triage: ["fix", "review"], signal });
 ```
 
@@ -1614,17 +1614,17 @@ a spread or a deep-equal, and each read is a fresh deep copy (change it
 freely): the result keeps the response text and parses it on each read.
 
 ```ts
-const out = await client.assess({ claims: ["A.", "B."] });
-out.raw; // { claims: [...], more_claims: [...], ... } as sent
+const out = await client.check({ verifier: "fact", items: ["A.", "B."] });
+out.raw; // { check_id: ..., findings: [...], ... } as sent
 ```
 
 Nested objects hold their own part of the body (since 3.2, as on the Python
 SDK):
 
 ```ts
-out.claims[0].raw; // that row's object
-const status = await client.getStatus(taskId);
-status.result?.raw; // the verification's object
+out.findings[0]?.raw; // that finding's object
+const check = await client.getCheck(checkId);
+check.stats?.raw; // the stats object
 ```
 
 Covered: every result that is one answer's body (`review`, `reviewFile`, `getReview`, `listReviews`, `cancelReview`, `extract`, `extractFile`, `check`, `getCheck`, `cancelCheck`, `verify`, `verifyBatch`,

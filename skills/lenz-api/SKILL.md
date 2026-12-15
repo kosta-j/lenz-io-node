@@ -130,7 +130,7 @@ if (statements.length > 0) {
     items: statements.slice(0, 20),
     context: "Q3 2025 earnings summary for Acme Corp.",
     excludeSources: ["example.com"],
-    suggestRewrite: true,
+    suggestEdits: true,
   });
 
   for (const f of checked.findings) {

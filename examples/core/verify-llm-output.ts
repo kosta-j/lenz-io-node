@@ -38,7 +38,7 @@ async function main(): Promise<void> {
     const batch = await client.checkAndWait({
       verifier: "fact",
       items: statements.slice(i, i + 20),
-      suggestRewrite: true,
+      suggestEdits: true,
     });
     findings.push(...batch.findings);
   }

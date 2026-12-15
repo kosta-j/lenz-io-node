@@ -1100,3 +1100,234 @@ describe("canonical response resilience: stripped payloads without deprecated fi
     expect(isEvent(corrupt, "review.completed")).toBe(false);
   });
 });
+
+// ── 6. check() suggestEdits + deprecated suggestRewrite alias ──────────────
+
+describe("check() and checkAndWait() suggestEdits serialization", () => {
+  const SYNC_CHECK = {
+    check_id: "chk_se1",
+    verifier: "fact",
+    status: "completed",
+    result: "clean",
+    created_at: "2026-12-15T10:00:00Z",
+    completed_at: "2026-12-15T10:00:02Z",
+    language: "en",
+    poll_after_seconds: null,
+    progress: null,
+    stats: {
+      completed: 1,
+      triage: { fix: 0, review: 0, ok: 1, not_checked: 0 },
+      failed: 0,
+      unchecked: 0,
+      sources: 2,
+      domains: 2,
+    },
+    warnings: [],
+    credits: { charged: 1 },
+    findings: [],
+    failure: null,
+  };
+
+  it("sends suggest_edits (never suggest_rewrite) for suggestEdits, suggest_edits, suggestRewrite, and suggest_rewrite, and omits when unset/null", async () => {
+    const { fetch, calls } = makeFetch([
+      { status: 200, body: SYNC_CHECK },
+      { status: 200, body: SYNC_CHECK },
+      { status: 200, body: SYNC_CHECK },
+      { status: 200, body: SYNC_CHECK },
+      { status: 200, body: SYNC_CHECK },
+      { status: 200, body: SYNC_CHECK },
+      { status: 200, body: SYNC_CHECK },
+      { status: 200, body: SYNC_CHECK },
+      { status: 200, body: SYNC_CHECK },
+    ]);
+    const client = new Lenz({ apiKey: "lenz_t", fetch });
+
+    await client.check({ verifier: "fact", items: ["Water boils at 100C."], suggestEdits: true });
+    await client.check({ verifier: "fact", items: ["Water boils at 100C."], suggest_edits: true });
+    await client.check({ verifier: "fact", items: ["Water boils at 100C."], suggestRewrite: true });
+    await client.check({
+      verifier: "fact",
+      items: ["Water boils at 100C."],
+      suggest_rewrite: true,
+    });
+    await client.checkAndWait({
+      verifier: "fact",
+      items: ["Water boils at 100C."],
+      suggestEdits: true,
+      suggestRewrite: true,
+    });
+    await client.check({ verifier: "fact", items: ["Water boils at 100C."], suggestEdits: false });
+    await client.check({
+      verifier: "fact",
+      items: ["Water boils at 100C."],
+      suggestRewrite: false,
+    });
+    await client.check({ verifier: "fact", items: ["Water boils at 100C."] });
+    await client.check({
+      verifier: "fact",
+      items: ["Water boils at 100C."],
+      suggestEdits: null as unknown as boolean,
+      suggestRewrite: null as unknown as boolean,
+    });
+
+    for (let i = 0; i < 5; i++) {
+      const body = sentJson(calls[i]!);
+      expect(body["suggest_edits"]).toBe(true);
+      expect("suggest_rewrite" in body).toBe(false);
+    }
+
+    for (let i = 5; i < 7; i++) {
+      const falseBody = sentJson(calls[i]!);
+      expect(falseBody["suggest_edits"]).toBe(false);
+      expect("suggest_rewrite" in falseBody).toBe(false);
+    }
+
+    for (let i = 7; i < 9; i++) {
+      const omittedBody = sentJson(calls[i]!);
+      expect("suggest_edits" in omittedBody).toBe(false);
+      expect("suggest_rewrite" in omittedBody).toBe(false);
+    }
+  });
+
+  it("rejects conflicting or non-boolean suggestEdits / suggestRewrite before making network requests", async () => {
+    const { fetch, calls } = makeFetch([]);
+    const client = new Lenz({ apiKey: "lenz_t", fetch });
+
+    await expect(
+      client.check({
+        verifier: "fact",
+        items: ["A."],
+        suggestEdits: true,
+        suggestRewrite: false,
+      }),
+    ).rejects.toMatchObject({ code: "conflicting_input", param: "suggestEdits" });
+
+    await expect(
+      client.checkAndWait({
+        verifier: "fact",
+        items: ["A."],
+        suggestEdits: false,
+        suggestRewrite: true,
+      }),
+    ).rejects.toMatchObject({ code: "conflicting_input", param: "suggestEdits" });
+
+    await expect(
+      client.check({
+        verifier: "fact",
+        items: ["A."],
+        suggestEdits: true,
+        suggest_edits: false,
+      }),
+    ).rejects.toBeInstanceOf(LenzValidationError);
+
+    await expect(
+      client.check({
+        verifier: "fact",
+        items: ["A."],
+        suggestRewrite: true,
+        suggest_rewrite: false,
+      }),
+    ).rejects.toBeInstanceOf(LenzValidationError);
+
+    await expect(
+      client.check({
+        verifier: "fact",
+        items: ["A."],
+        suggestEdits: "yes" as unknown as boolean,
+      }),
+    ).rejects.toMatchObject({ code: "invalid_argument", param: "suggestEdits" });
+
+    await expect(
+      client.check({
+        verifier: "fact",
+        items: ["A."],
+        suggestRewrite: 1 as unknown as boolean,
+      }),
+    ).rejects.toMatchObject({ code: "invalid_argument", param: "suggestRewrite" });
+
+    expect(calls).toHaveLength(0);
+  });
+});
+
+// ── 7. listReviews() and listAllReviews() status + createdAfter filters ──
+
+describe("listReviews() and listAllReviews() filters", () => {
+  const REVIEW_ITEM = {
+    review_id: "rev_f1",
+    status: "completed",
+    result: "clean",
+    created_at: "2026-12-15T10:00:00Z",
+    completed_at: "2026-12-15T10:01:00Z",
+    language: "en",
+    stats: {
+      completed: 1,
+      triage: { fix: 0, review: 0, ok: 1, not_checked: 0 },
+      failed: 0,
+      unchecked: 0,
+      sources: 2,
+      domains: 2,
+    },
+    credits: { charged: 1 },
+    failure: null,
+  };
+
+  it("sends status and created_after query parameters on listReviews() and listAllReviews()", async () => {
+    const { fetch, calls } = makeFetch([
+      { status: 200, body: { items: [REVIEW_ITEM], total: 1, page: 1, page_size: 20 } },
+      { status: 200, body: { items: [REVIEW_ITEM], total: 2, page: 1, page_size: 1 } },
+      {
+        status: 200,
+        body: { items: [{ ...REVIEW_ITEM, review_id: "rev_f2" }], total: 2, page: 2, page_size: 1 },
+      },
+    ]);
+    const client = new Lenz({ apiKey: "lenz_t", fetch });
+
+    const page = await client.listReviews({
+      page: 1,
+      pageSize: 20,
+      status: "completed",
+      createdAfter: "2026-12-01T00:00:00Z",
+    });
+    expect(page.items).toHaveLength(1);
+    const u1 = new URL(calls[0]!.url);
+    expect(u1.pathname).toBe("/api/v1/reviews");
+    expect(u1.searchParams.get("status")).toBe("completed");
+    expect(u1.searchParams.get("created_after")).toBe("2026-12-01T00:00:00Z");
+
+    const seen: string[] = [];
+    for await (const item of client.listAllReviews({
+      pageSize: 1,
+      status: "completed",
+      createdAfter: "2026-12-01T00:00:00Z",
+    })) {
+      seen.push(item.review_id);
+    }
+    expect(seen).toEqual(["rev_f1", "rev_f2"]);
+    for (const c of calls.slice(1)) {
+      const u = new URL(c.url);
+      expect(u.searchParams.get("status")).toBe("completed");
+      expect(u.searchParams.get("created_after")).toBe("2026-12-01T00:00:00Z");
+    }
+  });
+
+  it("validates status and createdAfter eagerly on listReviews() and listAllReviews()", async () => {
+    const { fetch, calls } = makeFetch([]);
+    const client = new Lenz({ apiKey: "lenz_t", fetch });
+
+    await expect(
+      client.listReviews({ status: "bogus" as unknown as "completed" }),
+    ).rejects.toMatchObject({
+      code: "invalid_argument",
+      param: "status",
+    });
+    await expect(client.listReviews({ createdAfter: "   " })).rejects.toMatchObject({
+      code: "invalid_argument",
+      param: "createdAfter",
+    });
+    expect(() => client.listAllReviews({ status: "bogus" as unknown as "completed" })).toThrowError(
+      LenzValidationError,
+    );
+    expect(() => client.listAllReviews({ createdAfter: "" })).toThrowError(LenzValidationError);
+    expect(calls).toHaveLength(0);
+  });
+});
