@@ -40,7 +40,7 @@ export async function POST(request: Request): Promise<Response> {
 
   if (isEvent(event, "review.completed")) {
     // Dedupe on eventId: every retry of one delivery carries the same id.
-    const flagged = event.review.findings.filter(isFlagged).length;
+    const flagged = (event.review.findings ?? []).filter(isFlagged).length;
     console.log(
       `Review ${event.reviewId} (${event.review.result}): ${flagged} flagged finding(s) (event ${event.eventId})`,
     );

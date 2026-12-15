@@ -34,7 +34,7 @@ app.post("/webhook", async (c) => {
   }
 
   if (isEvent(event, "review.completed")) {
-    const flagged = event.review.findings.filter(isFlagged).length;
+    const flagged = (event.review.findings ?? []).filter(isFlagged).length;
     console.log(`Review ${event.reviewId} (${event.review.result}): ${flagged} flagged finding(s)`);
   } else if (isEvent(event, "check.completed")) {
     const flagged = event.check.findings.filter(isFlagged).length;

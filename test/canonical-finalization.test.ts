@@ -1128,8 +1128,11 @@ describe("check() and checkAndWait() suggestEdits serialization", () => {
     failure: null,
   };
 
-  it("sends suggest_edits: true (never suggest_rewrite) for suggestEdits, suggest_edits, suggestRewrite, and suggest_rewrite", async () => {
+  it("sends suggest_edits (never suggest_rewrite) for suggestEdits, suggest_edits, suggestRewrite, and suggest_rewrite, and omits when unset/null", async () => {
     const { fetch, calls } = makeFetch([
+      { status: 200, body: SYNC_CHECK },
+      { status: 200, body: SYNC_CHECK },
+      { status: 200, body: SYNC_CHECK },
       { status: 200, body: SYNC_CHECK },
       { status: 200, body: SYNC_CHECK },
       { status: 200, body: SYNC_CHECK },
@@ -1154,6 +1157,18 @@ describe("check() and checkAndWait() suggestEdits serialization", () => {
       suggestRewrite: true,
     });
     await client.check({ verifier: "fact", items: ["Water boils at 100C."], suggestEdits: false });
+    await client.check({
+      verifier: "fact",
+      items: ["Water boils at 100C."],
+      suggestRewrite: false,
+    });
+    await client.check({ verifier: "fact", items: ["Water boils at 100C."] });
+    await client.check({
+      verifier: "fact",
+      items: ["Water boils at 100C."],
+      suggestEdits: null as unknown as boolean,
+      suggestRewrite: null as unknown as boolean,
+    });
 
     for (let i = 0; i < 5; i++) {
       const body = sentJson(calls[i]!);
@@ -1161,9 +1176,17 @@ describe("check() and checkAndWait() suggestEdits serialization", () => {
       expect("suggest_rewrite" in body).toBe(false);
     }
 
-    const falseBody = sentJson(calls[5]!);
-    expect("suggest_edits" in falseBody).toBe(false);
-    expect("suggest_rewrite" in falseBody).toBe(false);
+    for (let i = 5; i < 7; i++) {
+      const falseBody = sentJson(calls[i]!);
+      expect(falseBody["suggest_edits"]).toBe(false);
+      expect("suggest_rewrite" in falseBody).toBe(false);
+    }
+
+    for (let i = 7; i < 9; i++) {
+      const omittedBody = sentJson(calls[i]!);
+      expect("suggest_edits" in omittedBody).toBe(false);
+      expect("suggest_rewrite" in omittedBody).toBe(false);
+    }
   });
 
   it("rejects conflicting or non-boolean suggestEdits / suggestRewrite before making network requests", async () => {
@@ -1291,7 +1314,9 @@ describe("listReviews() and listAllReviews() filters", () => {
     const { fetch, calls } = makeFetch([]);
     const client = new Lenz({ apiKey: "lenz_t", fetch });
 
-    await expect(client.listReviews({ status: "bogus" })).rejects.toMatchObject({
+    await expect(
+      client.listReviews({ status: "bogus" as unknown as "completed" }),
+    ).rejects.toMatchObject({
       code: "invalid_argument",
       param: "status",
     });
@@ -1299,7 +1324,9 @@ describe("listReviews() and listAllReviews() filters", () => {
       code: "invalid_argument",
       param: "createdAfter",
     });
-    expect(() => client.listAllReviews({ status: "bogus" })).toThrowError(LenzValidationError);
+    expect(() => client.listAllReviews({ status: "bogus" as unknown as "completed" })).toThrowError(
+      LenzValidationError,
+    );
     expect(() => client.listAllReviews({ createdAfter: "" })).toThrowError(LenzValidationError);
     expect(calls).toHaveLength(0);
   });

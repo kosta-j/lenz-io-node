@@ -3060,19 +3060,26 @@ function checkBody(input: CheckOptions): Record<string, unknown> {
     rawInput,
     { suggestEdits: "suggest_edits" },
     "check()",
-    undefinedIsAbsent,
+    nullOrUndefinedIsAbsent,
     "suggestEdits",
   );
   checkAliases(
     rawInput,
     { suggestRewrite: "suggest_rewrite" },
     "check()",
-    undefinedIsAbsent,
+    nullOrUndefinedIsAbsent,
     "suggestRewrite",
   );
-  const suggestEdits = input.suggestEdits !== undefined ? input.suggestEdits : input.suggest_edits;
-  const suggestRewrite =
-    input.suggestRewrite !== undefined ? input.suggestRewrite : input.suggest_rewrite;
+  const rawSuggestEdits =
+    input.suggestEdits !== undefined && input.suggestEdits !== null
+      ? input.suggestEdits
+      : input.suggest_edits;
+  const suggestEdits = rawSuggestEdits === null ? undefined : rawSuggestEdits;
+  const rawSuggestRewrite =
+    input.suggestRewrite !== undefined && input.suggestRewrite !== null
+      ? input.suggestRewrite
+      : input.suggest_rewrite;
+  const suggestRewrite = rawSuggestRewrite === null ? undefined : rawSuggestRewrite;
   if (suggestEdits !== undefined && typeof suggestEdits !== "boolean") {
     throw argumentError(
       `check(): suggestEdits must be a boolean (got ${shown(suggestEdits)}).`,
@@ -3099,7 +3106,7 @@ function checkBody(input: CheckOptions): Record<string, unknown> {
     );
   }
   const effectiveSuggestEdits = suggestEdits !== undefined ? suggestEdits : suggestRewrite;
-  if (effectiveSuggestEdits) body.suggest_edits = true;
+  if (effectiveSuggestEdits !== undefined) body.suggest_edits = effectiveSuggestEdits;
   if (input.context !== undefined) {
     if (reviewId !== undefined) {
       throw argumentError(

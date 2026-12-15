@@ -2593,7 +2593,7 @@ export interface ListReviewsOptions extends RequestOptions {
   /** Results per page, 1 to 100 (default 20). */
   pageSize?: number;
   /** Filter by run status (`"queued"`, `"running"`, `"completed"`, `"failed"`, or `"cancelled"`). */
-  status?: CheckListStatus | (string & NonNullable<unknown>);
+  status?: CheckListStatus;
   /** Filter to reviews created on or after this ISO-8601 timestamp (`created_at >= createdAfter`). */
   createdAfter?: string;
 }

@@ -415,7 +415,7 @@ const completed = await client.checkAndWait({
 
 // Or submit first and poll GET /checks/{id} yourself:
 let cur = await client.check({ verifier: "fact", items: ["Sharks don't get cancer"], wait: false });
-while (cur.status === "queued" || cur.status === "running") {
+while (cur.status === "queued" || cur.status === "running" || cur.status === "verifying") {
   await new Promise((r) => setTimeout(r, (cur.poll_after_seconds ?? 2) * 1000));
   cur = await client.getCheck(cur.check_id);
 }
@@ -1191,12 +1191,12 @@ add a `LenzQuotaExceededError` case.
 
 ## Resuming a verification
 
-If a `verifyAndWait` call exceeds its `timeoutMs` (default 300000) or your
-process dies mid-poll, the pipeline keeps running. The exception carries the
-`taskId`:
+If a `checkAndWait` call exceeds its `timeoutMs` (default 600000) or your
+process dies mid-poll, the check keeps running. The exception carries the
+`checkId`:
 
 ```ts
-import { LenzTimeoutError } from "lenz-io";
+import { CheckTimeoutError } from "lenz-io";
 
 try {
   await client.checkAndWait({ verifier: "fact", items: ["..."] }, { timeoutMs: 30000 });
