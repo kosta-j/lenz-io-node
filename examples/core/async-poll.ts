@@ -4,13 +4,12 @@
  *   export LENZ_API_KEY=lenz_...
  *   npx tsx examples/core/async-poll.ts
  *
- * For new integrations, prefer `client.check({ items, wait: false })` +
- * `client.getCheck(checkId)` (or `client.checkAndWait`) and `client.review` +
- * `client.getReview(reviewId)` (or `client.reviewAndWait`).
- *
- * On legacy `/verify`, `verify()` returns a `task_id` immediately and `wait()`
- * polls `getStatus(taskId)` with backoff until the run terminates. Use
- * webhooks for production async workflows.
+ * `check({ items, wait: false })` returns a `check_id` immediately while the
+ * check runs asynchronously; poll `getCheck(checkId)` respecting
+ * `poll_after_seconds` until the status is terminal (`completed`, `failed`, or
+ * `cancelled`). For a single-call helper that polls for you, use
+ * `client.checkAndWait(...)` (or `client.reviewAndWait(...)` for whole drafts).
+ * Use webhooks for production async workflows.
  */
 
 import { Lenz } from "lenz-io";
@@ -18,16 +17,32 @@ import { Lenz } from "lenz-io";
 async function main(): Promise<void> {
   const client = new Lenz();
 
-  // 1. Submit — returns a task_id immediately while the pipeline runs async.
-  const task = await client.verify({ claim: "Sharks don't get cancer" });
-  console.log(`Submitted: ${task.task_id}`);
+  // 1. Submit — `wait: false` returns a check_id immediately while the check runs async.
+  let current = await client.check({
+    verifier: "fact",
+    items: ["Sharks don't get cancer"],
+    suggestEdits: true,
+    wait: false,
+  });
+  console.log(`Submitted: ${current.check_id} (${current.status})`);
 
-  // 2. Block on the task until it terminates. Accepts the TaskAccepted
-  //    object directly, or task.task_id.
-  const verification = await client.wait(task, { timeoutMs: 180_000 });
+  // 2. Poll GET /checks/{check_id} until terminal.
+  while (
+    current.status === "queued" ||
+    current.status === "running" ||
+    current.status === "verifying"
+  ) {
+    const delayMs = Math.max(2, current.poll_after_seconds ?? 2) * 1000;
+    await new Promise((resolve) => setTimeout(resolve, delayMs));
+    current = await client.getCheck(current.check_id);
+  }
 
-  console.log(`Verdict: ${verification.verdict} (lenz_score ${verification.lenz_score})`);
-  console.log(`Summary: ${verification.executive_summary}`);
+  console.log(`Status: ${current.status} (result: ${current.result})`);
+  for (const f of current.findings) {
+    console.log(`  [${f.triage}] ${f.verdict} (${f.confidence}): ${f.statement}`);
+    if (f.rationale) console.log(`    ${f.rationale}`);
+    if (f.suggestion?.rewrite) console.log(`    Suggested rewrite: ${f.suggestion.rewrite}`);
+  }
 }
 
 main().catch((err) => {

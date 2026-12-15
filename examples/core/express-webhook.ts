@@ -48,9 +48,7 @@ app.post("/lenz-webhook", express.raw({ type: "application/json" }), (req, res) 
     isEvent(event, "review.cancelled")
   ) {
     // Dedupe on eventId: every retry of one delivery carries the same id.
-    const flagged = event.review.findings
-      ? event.review.findings.filter(isFlagged).length
-      : event.review.issues.length;
+    const flagged = event.review.findings.filter(isFlagged).length;
     console.log(
       `Review ${event.reviewId} ${event.review.status} (${event.review.result}): ${flagged} flagged finding(s) (event ${event.eventId})`,
     );
@@ -67,7 +65,11 @@ app.post("/lenz-webhook", express.raw({ type: "application/json" }), (req, res) 
     // Publish on `certificate.timestamped` when warranty cover is required so
     // the qualified timestamp precedes publication.
     console.log(
-      `Certificate timestamped: ${event.coverage.certificate_id} (status ${event.coverage.status})`,
+      `Certificate timestamped: ${event.certificateId ?? event.coverage.certificate_id} (status ${event.coverage.status})`,
+    );
+  } else if (isEvent(event, "certificate.withdrawn")) {
+    console.warn(
+      `Certificate withdrawn: ${event.certificateId ?? event.coverage.certificate_id} (status ${event.coverage.status})`,
     );
   } else if (isEvent(event, "verification.completed")) {
     const r = event.verification.result;

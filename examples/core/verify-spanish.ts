@@ -20,7 +20,7 @@ async function main(): Promise<void> {
   const checked = await client.checkAndWait({
     statement: "La Tierra es plana",
     language: "es",
-    suggestRewrite: true,
+    suggestEdits: true,
   });
 
   const finding = checked.findings[0];

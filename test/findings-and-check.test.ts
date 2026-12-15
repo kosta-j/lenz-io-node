@@ -283,7 +283,7 @@ describe("client.check, checkAndWait, getCheck, and cancelCheck", () => {
     expect(sentIdemKey).toBeTruthy();
     expect(sentBody).toEqual({
       verifier: "fact",
-      suggest_rewrite: true,
+      suggest_edits: true,
       context: "EU Regulation 2024/1689",
       exclude_sources: ["acme.com"],
       items: [

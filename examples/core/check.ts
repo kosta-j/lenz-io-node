@@ -45,7 +45,7 @@ async function main(): Promise<void> {
         items: statements.slice(0, 20),
         context: "Quarterly investor briefing comparing aerospace history and Acme Corp.",
         excludeSources: ["wikipedia.org"],
-        suggestRewrite: true,
+        suggestEdits: true,
       });
 
       console.log(`Check result: ${checked.result}`);

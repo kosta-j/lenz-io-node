@@ -2592,6 +2592,10 @@ export interface ListReviewsOptions extends RequestOptions {
   page?: number;
   /** Results per page, 1 to 100 (default 20). */
   pageSize?: number;
+  /** Filter by run status (`"queued"`, `"running"`, `"completed"`, `"failed"`, or `"cancelled"`). */
+  status?: CheckListStatus | (string & NonNullable<unknown>);
+  /** Filter to reviews created on or after this ISO-8601 timestamp (`created_at >= createdAfter`). */
+  createdAfter?: string;
 }
 
 /** The `POST /review` receipt. `status` is always `queued`, not the current state. */
@@ -3158,9 +3162,23 @@ export interface CheckOptions extends RequestOptions {
   statements?: CheckItemInput[];
   /** Convenience for checking a single statement. */
   statement?: string;
-  /** Whether to generate suggested rewrites (`suggestion.rewrite`) for flagged statements. */
+  /**
+   * Populate `findings[].suggestion` (`rewrite`, plus surgical `edits` when
+   * linked to a review) where a correction is established (not emitted for
+   * `verifier: "citation"`; `reviewId`-linked checks inherit `true` if the
+   * parent review enabled `suggestEdits`).
+   */
+  suggestEdits?: boolean;
+  /** Snake_case alias for `suggestEdits`. */
+  suggest_edits?: boolean;
+  /**
+   * @deprecated Use `suggestEdits` instead. Accepted for backward compatibility
+   * and serialized as `suggest_edits` on the wire.
+   */
   suggestRewrite?: boolean;
-  /** Snake_case alias for `suggestRewrite`. */
+  /**
+   * @deprecated Use `suggestEdits` instead. Snake_case alias for `suggestRewrite`.
+   */
   suggest_rewrite?: boolean;
   /** Shared context for the statements: brief entity/scope disambiguation (up to 1,000 chars, not evidence) for `"fact"`, or surrounding passage/table context (up to 10,000 chars) for `"math"` and `"logic"`. */
   context?: string;

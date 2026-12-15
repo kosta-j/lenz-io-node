@@ -45,7 +45,7 @@
  * const checked = await client.checkAndWait({
  *   verifier: 'fact',
  *   items: (out.statements ?? []).slice(0, 20),
- *   suggestRewrite: true,
+ *   suggestEdits: true,
  * });
  * ```
  */
@@ -3055,8 +3055,51 @@ function checkBody(input: CheckOptions): Record<string, unknown> {
 
   const body: Record<string, unknown> = { verifier, items };
   if (reviewId !== undefined) body.review_id = reviewId;
-  const suggestRewrite = input.suggestRewrite ?? input.suggest_rewrite;
-  if (suggestRewrite !== undefined) body.suggest_rewrite = suggestRewrite;
+  const rawInput = input as unknown as Record<string, unknown>;
+  checkAliases(
+    rawInput,
+    { suggestEdits: "suggest_edits" },
+    "check()",
+    undefinedIsAbsent,
+    "suggestEdits",
+  );
+  checkAliases(
+    rawInput,
+    { suggestRewrite: "suggest_rewrite" },
+    "check()",
+    undefinedIsAbsent,
+    "suggestRewrite",
+  );
+  const suggestEdits = input.suggestEdits !== undefined ? input.suggestEdits : input.suggest_edits;
+  const suggestRewrite =
+    input.suggestRewrite !== undefined ? input.suggestRewrite : input.suggest_rewrite;
+  if (suggestEdits !== undefined && typeof suggestEdits !== "boolean") {
+    throw argumentError(
+      `check(): suggestEdits must be a boolean (got ${shown(suggestEdits)}).`,
+      "invalid_argument",
+      "suggestEdits",
+    );
+  }
+  if (suggestRewrite !== undefined && typeof suggestRewrite !== "boolean") {
+    throw argumentError(
+      `check(): suggestRewrite must be a boolean (got ${shown(suggestRewrite)}).`,
+      "invalid_argument",
+      "suggestRewrite",
+    );
+  }
+  if (
+    suggestEdits !== undefined &&
+    suggestRewrite !== undefined &&
+    suggestEdits !== suggestRewrite
+  ) {
+    throw argumentError(
+      "check(): suggestEdits and suggestRewrite disagree; pass suggestEdits only.",
+      "conflicting_input",
+      "suggestEdits",
+    );
+  }
+  const effectiveSuggestEdits = suggestEdits !== undefined ? suggestEdits : suggestRewrite;
+  if (effectiveSuggestEdits) body.suggest_edits = true;
   if (input.context !== undefined) {
     if (reviewId !== undefined) {
       throw argumentError(
@@ -4654,23 +4697,40 @@ export class Lenz {
    * List reviews of the account, newest first, paginated:
    *
    * ```ts
-   * const page = await client.listReviews({ page: 1, pageSize: 20 });
+   * const page = await client.listReviews({ page: 1, pageSize: 20, status: "completed" });
    * console.log(page.items.length, page.total);
    * ```
    *
-   * Default query sends `page=1`. `pageSize` (1-100) is sent only when set.
-   * Throws {@link LenzValidationError} when `page` or `pageSize` is invalid
+   * Default query sends `page=1`. Optional `pageSize` (1-100), `status`
+   * (`"queued"`, `"running"`, `"completed"`, `"failed"`, or `"cancelled"`),
+   * and ISO-8601 `createdAfter` are sent only when set.
+   * Throws {@link LenzValidationError} when any option is invalid
    * before any network request.
    */
   async listReviews(options: ListReviewsOptions = {}): Promise<Result<ReviewList>> {
     requireObject(options, "listReviews", "options");
-    const { page = 1, pageSize, ...opts } = options;
+    const { page = 1, pageSize, status, createdAfter, ...opts } = options;
     checkPageSize(pageSize, "listReviews");
+    if (
+      status !== undefined &&
+      (typeof status !== "string" || !VALID_CHECK_LIST_STATUSES.has(status))
+    ) {
+      throw argumentError(
+        `listReviews(): status must be "queued", "running", "completed", "failed", or "cancelled" (got ${shown(status)}).`,
+        "invalid_argument",
+        "status",
+      );
+    }
+    const trimmedCreatedAfter = checkOptionalNonEmptyString(
+      createdAfter,
+      "createdAfter",
+      "listReviews()",
+    );
     const call = resolveCall(this, opts, "listReviews");
     const body = await this.request<ReviewList>({
       method: "GET",
       path: "/reviews",
-      query: { page, page_size: pageSize },
+      query: { page, page_size: pageSize, status, created_after: trimmedCreatedAfter },
       ...transportOf(call),
     });
     return asResult(aliased(this, (b) => normalizeReviewList(b, true), body));
@@ -4686,8 +4746,7 @@ export class Lenz {
    * One `listReviews` request per page, made when the previous page has been read;
    * starts at `page` (default 1; a page below 1 throws when called) and stops
    * on a short or empty page, or one that reaches `total`. `pageSize` (1-100,
-   * checked when called) is asked of every page; without it the server's
-   * default applies.
+   * checked when called), `status`, and `createdAfter` are applied to every page.
    *
    * The request options apply to every page request; they are checked when
    * `listAllReviews` is called. A `signal` also stops the items of a page already
@@ -4695,12 +4754,34 @@ export class Lenz {
    */
   listAllReviews(options: ListReviewsOptions = {}): AsyncIterable<ReviewListItem> {
     requireObject(options, "listAllReviews", "options");
-    const { page, pageSize, ...opts } = options;
+    const { page, pageSize, status, createdAfter, ...opts } = options;
     const first = startPage(page, "listAllReviews()");
     checkPageSize(pageSize, "listAllReviews");
+    if (
+      status !== undefined &&
+      (typeof status !== "string" || !VALID_CHECK_LIST_STATUSES.has(status))
+    ) {
+      throw argumentError(
+        `listAllReviews(): status must be "queued", "running", "completed", "failed", or "cancelled" (got ${shown(status)}).`,
+        "invalid_argument",
+        "status",
+      );
+    }
+    const trimmedCreatedAfter = checkOptionalNonEmptyString(
+      createdAfter,
+      "createdAfter",
+      "listAllReviews()",
+    );
     const call = resolveCall(this, opts, "listAllReviews", "request", false);
     return walkPages(
-      (p) => this.listReviews({ ...call.own, page: p, pageSize }),
+      (p) =>
+        this.listReviews({
+          ...call.own,
+          page: p,
+          pageSize,
+          status,
+          createdAfter: trimmedCreatedAfter,
+        }),
       first,
       call.signals,
     );

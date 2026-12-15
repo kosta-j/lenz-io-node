@@ -67,7 +67,7 @@ async function main(): Promise<void> {
     const checked = await client.checkAndWait({
       verifier: "fact",
       items: statements.slice(0, 20),
-      suggestRewrite: true,
+      suggestEdits: true,
     });
 
     for (const f of checked.findings) {

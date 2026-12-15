@@ -32,7 +32,7 @@
  * const check = await client.checkAndWait({
  *   verifier: 'fact',
  *   items: (extracted.statements ?? []).slice(0, 20),
- *   suggestRewrite: true,
+ *   suggestEdits: true,
  * });
  * ```
  *

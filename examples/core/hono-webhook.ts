@@ -34,15 +34,15 @@ app.post("/webhook", async (c) => {
   }
 
   if (isEvent(event, "review.completed")) {
-    const flagged = event.review.findings
-      ? event.review.findings.filter(isFlagged).length
-      : event.review.issues.length;
+    const flagged = event.review.findings.filter(isFlagged).length;
     console.log(`Review ${event.reviewId} (${event.review.result}): ${flagged} flagged finding(s)`);
   } else if (isEvent(event, "check.completed")) {
     const flagged = event.check.findings.filter(isFlagged).length;
     console.log(`Check ${event.checkId} (${event.check.result}): ${flagged} flagged finding(s)`);
   } else if (isEvent(event, "certificate.timestamped")) {
-    console.log(`Certificate timestamped: ${event.coverage.certificate_id}`);
+    console.log(`Certificate timestamped: ${event.certificateId ?? event.coverage.certificate_id}`);
+  } else if (isEvent(event, "certificate.withdrawn")) {
+    console.warn(`Certificate withdrawn: ${event.certificateId ?? event.coverage.certificate_id}`);
   } else if (isEvent(event, "verification.completed")) {
     console.log(`Completed: ${event.verificationId} -> ${event.verification.result.verdict}`);
   } else if (isEvent(event, "verification.failed")) {
