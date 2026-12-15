@@ -8,9 +8,17 @@ import { describe, expect, it } from "vitest";
 
 import type {
   CancelResult,
+  CertificateListPage,
+  CertificateStatus,
+  CertificateSummary,
   CertificateTimestamped,
+  CertificateWithdrawn,
+  CheckListPage,
+  CheckSummary,
   CitecheckCancelled,
   ExtractFileOptions,
+  ListCertificatesInput,
+  ListChecksInput,
   ReviewCancelled,
   ReviewCompleted,
   ReviewEvent,
@@ -21,18 +29,41 @@ import type {
   Stats,
   VerificationCancelled,
   VerifyBatchItem,
+  WarrantyCertificate,
 } from "../src/index.browser.js";
 
 describe("index.browser type re-exports", () => {
   it("names the review webhook events and CertificateTimestamped", () => {
     const names: Array<
       | CertificateTimestamped["event"]
+      | CertificateWithdrawn["event"]
       | ReviewCompleted["event"]
       | ReviewFailed["event"]
       | ReviewEvent["event"]
       | ReviewEventBase["event"]
-    > = ["certificate.timestamped", "review.completed", "review.failed"];
-    expect(names).toHaveLength(3);
+    > = ["certificate.timestamped", "certificate.withdrawn", "review.completed", "review.failed"];
+    expect(names).toHaveLength(4);
+  });
+
+  it("names canonical check list and certificate types", () => {
+    const checkInput: ListChecksInput = { page: 1, verifier: "fact", status: "completed" };
+    const certInput: ListCertificatesInput = { page: 1, status: "covered" };
+    const status: CertificateStatus = "withdrawn";
+    const certDoc: WarrantyCertificate = { document_version: 1, certificate_id: "cert_1" };
+    const checkSummary: Partial<CheckSummary> = { check_id: "chk_1" };
+    const checkPage: Partial<CheckListPage> = { total: 0 };
+    const certSummary: Partial<CertificateSummary> = { certificate_id: "cert_1" };
+    const certPage: Partial<CertificateListPage> = { total: 0 };
+    expect([
+      checkInput.verifier,
+      certInput.status,
+      status,
+      certDoc.certificate_id,
+      checkSummary.check_id,
+      checkPage.total,
+      certSummary.certificate_id,
+      certPage.total,
+    ]).toHaveLength(8);
   });
 
   it("names the cancelled events", () => {

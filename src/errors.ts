@@ -722,7 +722,7 @@ export class ReviewFailedError extends LenzPipelineError {
   constructor(review: ReviewFull) {
     const failure =
       review.failure ?? (review.status === "cancelled" ? CANCELLED_FAILURE : undefined);
-    const errorCode = failure?.failure_reason ?? "";
+    const errorCode = failure?.failure_reason ?? failure?.code ?? "";
     const hint = failure?.hint ?? "";
     super({
       message: `Review ${review.review_id} failed: ${errorCode || "unknown"}`,

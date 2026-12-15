@@ -513,7 +513,7 @@ export interface RequestContext {
   legacyAliases?: boolean;
 }
 
-/** `/review`, `/review/file`, `/extract/file`, `/citecheck`, `/check` and their reads keep their own error envelope. */
+/** `/review`, `/review/file`, `/extract/file`, `/citecheck`, `/check`, `/checks`, `/certificates` and their reads keep their own error envelope. */
 function isReviewFamily(path: string): boolean {
   return (
     path === "/review" ||
@@ -523,7 +523,10 @@ function isReviewFamily(path: string): boolean {
     path === "/citecheck" ||
     path.startsWith("/citechecks/") ||
     path === "/check" ||
-    path.startsWith("/checks/")
+    path === "/checks" ||
+    path.startsWith("/checks/") ||
+    path === "/certificates" ||
+    path.startsWith("/certificates/")
   );
 }
 

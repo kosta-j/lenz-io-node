@@ -1564,12 +1564,14 @@ describe("review() suggested edits", () => {
     expect(await sent({ suggestEdits: false })).toEqual({ text: DRAFT, visibility: "private" });
   });
 
-  it("asked: sent inside escalate", async () => {
-    expect((await sent({ suggestEdits: true }))["escalate"]).toEqual({ suggest_edits: true });
-    expect((await sent({ suggestEdits: true, maxVerifications: 2 }))["escalate"]).toEqual({
-      max_verifications: 2,
-      suggest_edits: true,
-    });
+  it("asked: sent at top level, without escalate unless deprecated escalation knobs are set", async () => {
+    const bare = await sent({ suggestEdits: true });
+    expect(bare["suggest_edits"]).toBe(true);
+    expect(bare["escalate"]).toBeUndefined();
+
+    const withEsc = await sent({ suggestEdits: true, maxVerifications: 2 });
+    expect(withEsc["suggest_edits"]).toBe(true);
+    expect(withEsc["escalate"]).toEqual({ max_verifications: 2 });
   });
 
   it("the block reads through on the claim row and its issue", async () => {
