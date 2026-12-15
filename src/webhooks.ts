@@ -36,7 +36,12 @@ import {
   webhookResultDefaults,
 } from "./compat.js";
 import { asObject, has } from "./events.js";
-import type { WebhookEvent, WebhookEventBase } from "./events.js";
+import type {
+  CertificateTimestamped,
+  CertificateWithdrawn,
+  WebhookEvent,
+  WebhookEventBase,
+} from "./events.js";
 import type {
   CheckResult,
   CheckWebhookPayload,
@@ -230,6 +235,7 @@ export async function verifySignatureAsync(
 
 export type {
   CertificateTimestamped,
+  CertificateWithdrawn,
   CheckCancelled,
   CheckCompleted,
   CheckEvent,
@@ -307,6 +313,7 @@ function buildEvent(payload: Record<string, unknown>): WebhookEvent {
         payload["review_id"] ??
         payload["citecheck_id"] ??
         payload["check_id"] ??
+        payload["certificate_id"] ??
         "",
     ),
     attempt: Number(payload["attempt"] ?? 1) || 1,
@@ -383,12 +390,28 @@ function buildEvent(payload: Record<string, unknown>): WebhookEvent {
       verification,
     };
   }
-  if (event === "certificate.timestamped") {
-    return {
+  if (event === "certificate.timestamped" || event === "certificate.withdrawn") {
+    const coverage = (asObject(payload["coverage"]) ?? {}) as Coverage;
+    const certEvent: CertificateTimestamped | CertificateWithdrawn = {
       ...base,
-      event: "certificate.timestamped",
-      coverage: (payload["coverage"] as Coverage) ?? {},
+      event,
+      coverage,
     };
+    if (typeof payload["certificate_id"] === "string") {
+      certEvent.certificateId = payload["certificate_id"];
+    } else if (
+      certEvent.event === "certificate.withdrawn" &&
+      typeof coverage.certificate_id === "string"
+    ) {
+      certEvent.certificateId = coverage.certificate_id;
+    }
+    if (typeof payload["check_id"] === "string") {
+      certEvent.checkId = payload["check_id"];
+    }
+    if (certEvent.event === "certificate.withdrawn" && typeof payload["review_id"] === "string") {
+      certEvent.reviewId = payload["review_id"];
+    }
+    return certEvent;
   }
   if (event === "review.completed" || event === "review.failed" || event === "review.cancelled") {
     const review = payload["review"];

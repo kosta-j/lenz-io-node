@@ -63,6 +63,13 @@ exports[`the parity map > is the table the Python SDK mirrors 1`] = `
     "maxRetries",
     "headers",
   ],
+  "deleteCheck": [
+    "delete_check",
+    "signal",
+    "timeoutMs",
+    "maxRetries",
+    "headers",
+  ],
   "deleteReview": [
     "delete_review",
     "signal",
@@ -86,6 +93,13 @@ exports[`the parity map > is the table the Python SDK mirrors 1`] = `
   ],
   "extractFile": [
     "extract_file",
+    "signal",
+    "timeoutMs",
+    "maxRetries",
+    "headers",
+  ],
+  "getCertificate": [
+    "get_certificate",
     "signal",
     "timeoutMs",
     "maxRetries",
@@ -121,6 +135,20 @@ exports[`the parity map > is the table the Python SDK mirrors 1`] = `
   ],
   "listAllReviews": [
     "iter_reviews",
+    "signal",
+    "timeoutMs",
+    "maxRetries",
+    "headers",
+  ],
+  "listCertificates": [
+    "list_certificates",
+    "signal",
+    "timeoutMs",
+    "maxRetries",
+    "headers",
+  ],
+  "listChecks": [
+    "list_checks",
     "signal",
     "timeoutMs",
     "maxRetries",

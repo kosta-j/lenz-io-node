@@ -393,6 +393,66 @@ export interface Certificate extends RawBody, ResponseMeta {
   verifier_url?: string;
 }
 
+/** Alias for {@link Certificate}: the signed Covered Verification warranty certificate document. */
+export type WarrantyCertificate = Certificate;
+
+/** Lifecycle status of a Covered Verification warranty certificate. */
+export type CertificateStatus = "covered" | "pending_timestamp" | "withdrawn";
+
+/** Summary of one Covered Verification warranty certificate returned by `GET /certificates`. */
+export interface CertificateSummary extends RawBody {
+  certificate_id: string;
+  certificate_url: string;
+  status: CertificateStatus;
+  /** The warranted factual statement. */
+  statement: string;
+  /** Canonical verdict label recorded on the certificate. */
+  verdict: AccuracyVerdict | (string & NonNullable<unknown>);
+  /** ISO-8601 timestamp when the warranted analysis was completed. */
+  as_of: string;
+  /** ISO-8601 timestamp when the certificate was issued. */
+  issued_at: string;
+  /** ISO-8601 timestamp when the qualified RFC 3161 timestamp landed; `null` while pending. */
+  timestamped_at: string | null;
+  /** ISO-8601 timestamp when the verdict was withdrawn, or `null` while live. */
+  withdrawn_at: string | null;
+  /** Originating review id when the certificate came from a `/review` run; `null` otherwise. */
+  review_id: string | null;
+  /** Originating check id when the certificate came from a `/check` run; `null` otherwise. */
+  check_id: string | null;
+  currency: string;
+  cap: number;
+  aggregate: number;
+  terms_version: string;
+}
+
+/** Paginated list of warranty certificates returned by `GET /certificates`. */
+export interface CertificateListPage extends RawBody, ResponseMeta {
+  items: CertificateSummary[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+/** Filter and pagination options for `client.listCertificates()`. */
+export interface ListCertificatesInput extends RequestOptions {
+  /** 1-indexed page number (default 1). */
+  page?: number;
+  /** Results per page, 1 to 100 (default 20). */
+  pageSize?: number;
+  /** Filter by certificate status (`"covered"`, `"pending_timestamp"`, or `"withdrawn"`). */
+  status?: CertificateStatus;
+  /** Filter to certificates originating from a `/review` run. */
+  reviewId?: string;
+  /** Filter to certificates originating from a `/check` run. */
+  checkId?: string;
+  /** Filter to certificates issued on or after this ISO-8601 timestamp. */
+  createdAfter?: string;
+}
+
+/** Alias for {@link ListCertificatesInput}. */
+export type ListCertificatesOptions = ListCertificatesInput;
+
 /**
  * Compact item for the verifications list endpoint and the public
  * library list. Slim shape — no `visibility` (the detail has it)
@@ -2297,7 +2357,7 @@ export interface Finding extends RawBody {
   /**
    * @deprecated Read `triage` (or use `isFlagged(finding)`).
    */
-  is_issue: boolean;
+  is_issue?: boolean;
   statement: string | null;
   positions: Position[] | null;
   verdict: FindingVerdict | null;
@@ -2356,12 +2416,12 @@ export interface Stats extends RawBody {
    * Total statements and citations checked.
    * @deprecated Read `completed`.
    */
-  checked: number;
+  checked?: number;
   /**
    * Findings flagged as issues (`is_issue === true`).
    * @deprecated Read `triage`.
    */
-  issues: number;
+  issues?: number;
   /** Checks that failed before reaching a verdict. */
   failed: number;
   /** Additional statements or citations found past the configured check budget. */
@@ -2503,7 +2563,7 @@ export interface ReviewListItem extends RawBody {
   /**
    * @deprecated Read `result`.
    */
-  outcome: ReviewOutcome | null;
+  outcome?: ReviewOutcome | null;
   created_at: string;
   completed_at: string | null;
   language: string;
@@ -2584,6 +2644,11 @@ export interface ReviewInput {
   /** Snake_case alias for `maxChecks` (0-100, default 30). */
   max_checks?: number;
   /**
+   * Optional subset of verifiers to run (`"fact"`, `"citation"`, `"math"`,
+   * `"visual"`, `"logic"`). Omit to run all five verifiers.
+   */
+  verifiers?: VerifierKind[];
+  /**
    * How many of the draft's claims, most check-worthy first, get an initial
    * assessment (0-100). Default 30; `0` checks no claim (with `maxCitations`:
    * a review of the draft's citations only).
@@ -2605,9 +2670,9 @@ export interface ReviewInput {
    * Also return, for each claim with a suggested rewrite (from its verification,
    * or from its assessment when it stayed on the initial verdict), the
    * smallest edits to the draft that make it say what the rewrite says, in
-   * the draft's own language (`ReviewClaim.suggested_edits`, copied on its
-   * issue). No extra credits; the review completes once they are settled.
-   * Sent as `escalate.suggest_edits` only when `true`.
+   * the draft's own language (`finding.suggestion.edits`, also mirrored on
+   * legacy `ReviewClaim.suggested_edits`). No extra credits; the review
+   * completes once they are settled. Sent as top-level `suggest_edits` when `true`.
    */
   suggestEdits?: boolean;
   /**
@@ -2942,6 +3007,11 @@ export interface ReviewFileOptions extends RequestOptions {
   maxChecks?: number;
   /** Snake_case alias for `maxChecks` (0-100, default 30). */
   max_checks?: number;
+  /**
+   * Optional subset of verifiers to run (`"fact"`, `"citation"`, `"math"`,
+   * `"visual"`, `"logic"`). Omit to run all five verifiers.
+   */
+  verifiers?: VerifierKind[];
   /** How many of the document's claims get an initial assessment (0-100, default 30). */
   maxAssessments?: number;
   /** The full-verification cap (0-20). */
@@ -3150,7 +3220,7 @@ export interface CheckResult extends RawBody, ResponseMeta {
   /**
    * @deprecated Read `result`.
    */
-  outcome: ReviewOutcome | null;
+  outcome?: ReviewOutcome | null;
   created_at: string;
   completed_at: string | null;
   language: string;
@@ -3174,6 +3244,56 @@ export interface CheckResult extends RawBody, ResponseMeta {
 
 /** Alias for {@link CheckResult}. */
 export type Check = CheckResult;
+
+/** Standalone verifier kinds accepted by `/check` and `GET /checks`. */
+export type CheckVerifierKind = "fact" | "citation" | "math" | "logic";
+
+/** Canonical lifecycle statuses returned by `GET /checks`. */
+export type CheckListStatus = "queued" | "running" | "completed" | "failed" | "cancelled";
+
+/** Summary of one check returned by `GET /checks` (`client.listChecks()`). */
+export interface CheckSummary extends RawBody {
+  check_id: string;
+  verifier: CheckVerifierKind;
+  status: CheckListStatus;
+  result: RunResult | null;
+  /** Parent review id when this check was linked to a review; `null` for standalone checks. */
+  review_id: string | null;
+  created_at: string;
+  completed_at: string | null;
+  language: string;
+  stats: Stats;
+  credits: ReviewCredits;
+  failure: Failure | null;
+  purged: boolean;
+}
+
+/** Paginated response from `GET /checks` (`client.listChecks()`). */
+export interface CheckListPage extends RawBody, ResponseMeta {
+  items: CheckSummary[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+/** Filter and pagination options for `client.listChecks()`. */
+export interface ListChecksInput extends RequestOptions {
+  /** 1-indexed page number (default 1). */
+  page?: number;
+  /** Results per page, 1 to 100 (default 20). */
+  pageSize?: number;
+  /** Filter by verifier (`"fact"`, `"citation"`, `"math"`, or `"logic"`). */
+  verifier?: CheckVerifierKind;
+  /** Filter to checks linked to a parent review id. */
+  reviewId?: string;
+  /** Filter by status (`"queued"`, `"running"`, `"completed"`, `"failed"`, `"cancelled"`). */
+  status?: CheckListStatus;
+  /** Filter to checks created on or after this ISO-8601 timestamp. */
+  createdAfter?: string;
+}
+
+/** Alias for {@link ListChecksInput}. */
+export type ListChecksOptions = ListChecksInput;
 
 /** Wire payload for `check.completed` / `check.failed` / `check.cancelled` webhooks. */
 export interface CheckWebhookPayload extends RawBody {

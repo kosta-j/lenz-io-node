@@ -87,6 +87,7 @@ import type {
   CancelResult,
   BatchItemResult,
   Certificate,
+  CertificateListPage,
   ExtractFileOptions,
   ExtractInput,
   ExtractedClaims,
@@ -98,12 +99,15 @@ import type {
   CitecheckStarted,
   CheckAndWaitOptions,
   CheckItemInput,
+  CheckListPage,
   CheckOptions,
   CheckResult,
   ExportReviewOptions,
   FindingTriage,
   GetReviewOptions,
   GetStatusOptions,
+  ListCertificatesInput,
+  ListChecksInput,
   RequestOptions,
   ReviewAndWaitOptions,
   ReviewFull,
@@ -123,12 +127,14 @@ import type {
   Verification,
   VerificationList,
   VerificationListItem,
+  VerifierKind,
   VerifyAndWaitInput,
   VerifyBatchAndWaitInput,
   VerifyAndWaitOptions,
   VerifyBatchInput,
   VerifyInput,
   WaitOptions,
+  WarrantyCertificate,
 } from "./types.js";
 
 /**
@@ -206,6 +212,7 @@ const THROW_AT_ONCE_429_CODES: readonly string[] = ["review_in_flight"];
 // published package.
 import { VERSION as SDK_VERSION } from "./_version.js";
 import {
+  normalizeCheckList,
   normalizeReviewList,
   withCheckDefaults,
   withCitecheckDefaults,
@@ -1234,7 +1241,23 @@ function isCitecheckBody(body: unknown, citecheckId: string): body is Citecheck 
   );
 }
 
-/** The full view of THIS review: its id, a known status, and every list. */
+/**
+ * Whether a review body carries its required list(s): either canonical
+ * `findings[]` or legacy `issues[]`/`failures[]`/`claims[]`, with no present
+ * list field holding a non-array value.
+ */
+function hasReviewLists(b: Record<string, unknown>): boolean {
+  const hasCanonical = Array.isArray(b["findings"]);
+  const hasLegacy =
+    Array.isArray(b["issues"]) && Array.isArray(b["failures"]) && Array.isArray(b["claims"]);
+  if (!hasCanonical && !hasLegacy) return false;
+  for (const key of ["findings", "issues", "failures", "claims"]) {
+    if (b[key] !== undefined && !Array.isArray(b[key])) return false;
+  }
+  return true;
+}
+
+/** The full view of THIS review: its id, a known status, and its findings/lists. */
 function isReviewBody(body: unknown, reviewId: string): body is ReviewFull {
   if (!body || typeof body !== "object" || Array.isArray(body)) return false;
   const b = body as Record<string, unknown>;
@@ -1242,13 +1265,9 @@ function isReviewBody(body: unknown, reviewId: string): body is ReviewFull {
     b["review_id"] === reviewId &&
     typeof b["status"] === "string" &&
     REVIEW_STATUSES.includes(b["status"]) &&
-    Array.isArray(b["issues"]) &&
-    Array.isArray(b["failures"]) &&
-    Array.isArray(b["claims"])
+    hasReviewLists(b)
   );
 }
-
-const REVIEW_LISTS = ["issues", "failures", "claims"] as const;
 
 /** The statuses that end a review or a citation check. */
 const JOB_ENDED_STATUSES: readonly string[] = ["completed", "failed", "cancelled"];
@@ -2287,6 +2306,92 @@ function resolveExcludeSources(
     );
   }
   return out;
+}
+
+const VALID_REVIEW_VERIFIERS: ReadonlySet<string> = new Set([
+  "fact",
+  "citation",
+  "math",
+  "visual",
+  "logic",
+]);
+
+function resolveVerifiers(
+  input: Record<string, unknown>,
+  where: string,
+): VerifierKind[] | undefined {
+  const raw = input["verifiers"];
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw) || raw.length === 0) {
+    throw argumentError(
+      `${where}: verifiers must be a non-empty array of valid verifiers ("fact", "citation", "math", "visual", "logic").`,
+      "invalid_argument",
+      "verifiers",
+    );
+  }
+  const seen = new Set<string>();
+  const out: VerifierKind[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string" || !VALID_REVIEW_VERIFIERS.has(item)) {
+      throw argumentError(
+        `${where}: verifiers must contain only "fact", "citation", "math", "visual", or "logic" (got ${shown(item)}).`,
+        "invalid_argument",
+        "verifiers",
+      );
+    }
+    if (!seen.has(item)) {
+      seen.add(item);
+      out.push(item as VerifierKind);
+    }
+  }
+  return out;
+}
+
+const VALID_CHECK_LIST_VERIFIERS: ReadonlySet<string> = new Set([
+  "fact",
+  "citation",
+  "math",
+  "logic",
+]);
+const VALID_CHECK_LIST_STATUSES: ReadonlySet<string> = new Set([
+  "queued",
+  "running",
+  "completed",
+  "failed",
+  "cancelled",
+]);
+const VALID_CERTIFICATE_STATUSES: ReadonlySet<string> = new Set([
+  "covered",
+  "pending_timestamp",
+  "withdrawn",
+]);
+
+function checkOptionalPage(value: unknown, where: string): number {
+  if (value === undefined) return 1;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1) {
+    throw argumentError(
+      `${where}: page must be a whole number of 1 or more (got ${shown(value)}).`,
+      "invalid_page",
+      "page",
+    );
+  }
+  return value;
+}
+
+function checkOptionalNonEmptyString(
+  value: unknown,
+  param: string,
+  where: string,
+): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || !value.trim()) {
+    throw argumentError(
+      `${where}: ${param} must be a non-empty string (got ${shown(value)}).`,
+      "invalid_argument",
+      param,
+    );
+  }
+  return value.trim();
 }
 
 const MAX_CHECKS_ALIASES: Readonly<Record<string, string>> = {
@@ -3722,6 +3827,11 @@ export class Lenz {
     if (maxChecks !== undefined) {
       body.max_checks = maxChecks;
     }
+    const verifiers = resolveVerifiers(input as unknown as Record<string, unknown>, where);
+    if (verifiers !== undefined) {
+      body.verifiers = verifiers;
+    }
+    if (input.suggestEdits) body.suggest_edits = true;
     const escalate: Record<string, unknown> = {};
     if (input.verdicts !== undefined) escalate.verdicts = input.verdicts;
     if (input.confidence !== undefined) escalate.confidence = input.confidence;
@@ -3730,8 +3840,6 @@ export class Lenz {
     // 0 means no citation check, the server default: sent as nothing, so the
     // body (and what its idempotency key covers) is what it is without it.
     if (input.maxCitations) escalate.max_citations = input.maxCitations;
-    // Sent only when asked, for the same reason.
-    if (input.suggestEdits) escalate.suggest_edits = true;
     if (Object.keys(escalate).length > 0) body.escalate = escalate;
     const suppliedSources = resolveSuppliedSources(
       input as unknown as Record<string, unknown>,
@@ -4130,6 +4238,183 @@ export class Lenz {
     return asResult(await this._cancelCheck(checkId, transportOf(call)));
   }
 
+  /**
+   * List the account's checks (`GET /api/v1/checks`), newest first, paginated.
+   *
+   * Filter optionally by `verifier` (`"fact"`, `"citation"`, `"math"`, `"logic"`),
+   * parent `reviewId`, `status` (`"queued"`, `"running"`, `"completed"`, `"failed"`,
+   * `"cancelled"`), or ISO-8601 `createdAfter`.
+   */
+  async listChecks(
+    input: ListChecksInput = {},
+    options?: RequestOptions,
+  ): Promise<Result<CheckListPage>> {
+    requireObject(input, "listChecks()", "input");
+    if (options !== undefined) requireObject(options, "listChecks()", "options");
+    const {
+      page: rawPage,
+      pageSize,
+      verifier,
+      reviewId,
+      status,
+      createdAfter,
+      ...reqInput
+    } = input;
+    const page = checkOptionalPage(rawPage, "listChecks()");
+    checkPageSize(pageSize, "listChecks");
+    if (
+      verifier !== undefined &&
+      (typeof verifier !== "string" || !VALID_CHECK_LIST_VERIFIERS.has(verifier))
+    ) {
+      throw argumentError(
+        `listChecks(): verifier must be "fact", "citation", "math", or "logic" (got ${shown(verifier)}).`,
+        "invalid_argument",
+        "verifier",
+      );
+    }
+    if (
+      status !== undefined &&
+      (typeof status !== "string" || !VALID_CHECK_LIST_STATUSES.has(status))
+    ) {
+      throw argumentError(
+        `listChecks(): status must be "queued", "running", "completed", "failed", or "cancelled" (got ${shown(status)}).`,
+        "invalid_argument",
+        "status",
+      );
+    }
+    const trimmedReviewId = checkOptionalNonEmptyString(reviewId, "reviewId", "listChecks()");
+    const trimmedCreatedAfter = checkOptionalNonEmptyString(
+      createdAfter,
+      "createdAfter",
+      "listChecks()",
+    );
+    const mergedReqOpts: RequestOptions = {
+      ...reqInput,
+      ...(options ?? {}),
+    };
+    const call = resolveCall(this, mergedReqOpts, "listChecks()");
+    const body = await this.request<CheckListPage>({
+      method: "GET",
+      path: "/checks",
+      query: {
+        page,
+        page_size: pageSize,
+        verifier,
+        review_id: trimmedReviewId,
+        status,
+        created_after: trimmedCreatedAfter,
+      },
+      ...transportOf(call),
+    });
+    return asResult(aliased(this, (b) => normalizeCheckList(b, true), body));
+  }
+
+  /**
+   * Delete an owned check (`DELETE /api/v1/checks/{check_id}`).
+   *
+   * Idempotent: resolves to `true` when the check is deleted or already absent
+   * (`200` or `404`).
+   */
+  async deleteCheck(checkId: string, options?: RequestOptions): Promise<boolean> {
+    const id = requirePathId("deleteCheck", "check_id", checkId);
+    const call = resolveCall(this, options, "deleteCheck()");
+    try {
+      await this.request<unknown>({
+        method: "DELETE",
+        path: `/checks/${id}`,
+        ...transportOf(call),
+      });
+      return true;
+    } catch (exc) {
+      if (
+        exc instanceof LenzError &&
+        exc.statusCode === 404 &&
+        (!exc.servedVersion || exc.servedVersion === API_VERSION)
+      ) {
+        return true;
+      }
+      throw exc;
+    }
+  }
+
+  // ── Warranty certificates (`GET /certificates`, `GET /certificates/{certificate_id}`) ──
+
+  /**
+   * List Covered Verification warranty certificates held by the account
+   * (`GET /api/v1/certificates`), newest first, paginated.
+   *
+   * Filter optionally by `status` (`"covered"`, `"pending_timestamp"`, `"withdrawn"`),
+   * originating `reviewId` or `checkId`, or ISO-8601 `createdAfter`.
+   */
+  async listCertificates(
+    input: ListCertificatesInput = {},
+    options?: RequestOptions,
+  ): Promise<Result<CertificateListPage>> {
+    requireObject(input, "listCertificates()", "input");
+    if (options !== undefined) requireObject(options, "listCertificates()", "options");
+    const { page: rawPage, pageSize, status, reviewId, checkId, createdAfter, ...reqInput } = input;
+    const page = checkOptionalPage(rawPage, "listCertificates()");
+    checkPageSize(pageSize, "listCertificates");
+    if (
+      status !== undefined &&
+      (typeof status !== "string" || !VALID_CERTIFICATE_STATUSES.has(status))
+    ) {
+      throw argumentError(
+        `listCertificates(): status must be "covered", "pending_timestamp", or "withdrawn" (got ${shown(status)}).`,
+        "invalid_argument",
+        "status",
+      );
+    }
+    const trimmedReviewId = checkOptionalNonEmptyString(reviewId, "reviewId", "listCertificates()");
+    const trimmedCheckId = checkOptionalNonEmptyString(checkId, "checkId", "listCertificates()");
+    const trimmedCreatedAfter = checkOptionalNonEmptyString(
+      createdAfter,
+      "createdAfter",
+      "listCertificates()",
+    );
+    const mergedReqOpts: RequestOptions = {
+      ...reqInput,
+      ...(options ?? {}),
+    };
+    const call = resolveCall(this, mergedReqOpts, "listCertificates()");
+    const body = await this.request<CertificateListPage>({
+      method: "GET",
+      path: "/certificates",
+      query: {
+        page,
+        page_size: pageSize,
+        status,
+        review_id: trimmedReviewId,
+        check_id: trimmedCheckId,
+        created_after: trimmedCreatedAfter,
+      },
+      ...transportOf(call),
+    });
+    return asResult(body);
+  }
+
+  /**
+   * Download the signed JSON Covered Verification warranty certificate for
+   * `certificateId` held by the authenticated account (`GET /api/v1/certificates/{certificate_id}`).
+   *
+   * Byte-identical to `/certificate/<certificate_id>.json`. Serves issued,
+   * pending-timestamp, withdrawn, purged-parent, and rotated certificates.
+   */
+  async getCertificate(
+    certificateId: string,
+    options?: RequestOptions,
+  ): Promise<Result<WarrantyCertificate>> {
+    const id = requirePathId("getCertificate", "certificate_id", certificateId);
+    const call = resolveCall(this, options, "getCertificate()");
+    return asResult(
+      await this.request<WarrantyCertificate>({
+        method: "GET",
+        path: `/certificates/${id}`,
+        ...transportOf(call),
+      }),
+    );
+  }
+
   private async _cancelCheck(
     checkId: string,
     transport: Partial<SendOptions>,
@@ -4353,7 +4638,12 @@ export class Lenz {
       path: `/reviews/${id}/cancel`,
       ...transport,
     });
-    if (!isJobBody(body, "review_id", reviewId, REVIEW_LISTS)) {
+    if (
+      !isPlainObject(body) ||
+      body["review_id"] !== reviewId ||
+      typeof body["status"] !== "string" ||
+      !hasReviewLists(body)
+    ) {
       throw unexpectedAnswer("POST", `/reviews/${id}/cancel`, body);
     }
     return keepRaw(body, withReviewDefaults(body, aliasesOn(this)) as ReviewFull);
@@ -4524,6 +4814,16 @@ export class Lenz {
     if (maxChecks !== undefined) {
       form.append("max_checks", String(maxChecks));
     }
+    const verifiers = resolveVerifiers(
+      options as unknown as Record<string, unknown>,
+      "reviewFile()",
+    );
+    if (verifiers !== undefined) {
+      form.append("verifiers", JSON.stringify(verifiers));
+    }
+    if (options.suggestEdits !== undefined) {
+      form.append("suggest_edits", options.suggestEdits ? "true" : "false");
+    }
 
     const wireEsc: Record<string, unknown> = {};
     if (options.escalate) {
@@ -4544,9 +4844,6 @@ export class Lenz {
       wireEsc.max_verifications = options.maxVerifications;
     if (options.maxCitations !== undefined) {
       wireEsc.max_citations = options.maxCitations;
-    }
-    if (options.suggestEdits !== undefined) {
-      wireEsc.suggest_edits = options.suggestEdits;
     }
     if (Object.keys(wireEsc).length > 0) {
       form.append("escalate", JSON.stringify(wireEsc));
@@ -4644,6 +4941,7 @@ export class Lenz {
           confidence: options.confidence,
           maxChecks: options.maxChecks,
           max_checks: options.max_checks,
+          verifiers: options.verifiers,
           maxAssessments: options.maxAssessments,
           maxVerifications: options.maxVerifications,
           maxCitations: options.maxCitations,

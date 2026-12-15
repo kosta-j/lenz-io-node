@@ -25,6 +25,7 @@ export type WebhookEventKind =
   | "verification.cancelled"
   | "verification.needs_input"
   | "certificate.timestamped"
+  | "certificate.withdrawn"
   | "review.completed"
   | "review.failed"
   | "review.cancelled"
@@ -138,6 +139,28 @@ export interface VerificationNeedsInput extends WebhookEventBase, VerificationEv
 export interface CertificateTimestamped extends WebhookEventBase {
   event: "certificate.timestamped";
   coverage: Coverage;
+  /** Top-level certificate id when sent by the server. */
+  certificateId?: string | null;
+  /** Originating `/check` id when the certificate came from a `/check` run. */
+  checkId?: string | null;
+}
+
+/**
+ * `event=certificate.withdrawn` — a warranted verdict was withdrawn.
+ *
+ * Cover ends for subsequent publication behind this certificate.
+ * Carries `coverage` (`status: "withdrawn"`), top-level `certificateId`,
+ * and optional `checkId` / `reviewId` naming the originating run.
+ */
+export interface CertificateWithdrawn extends WebhookEventBase {
+  event: "certificate.withdrawn";
+  coverage: Coverage;
+  /** Certificate id (top-level `certificate_id`, falling back to `coverage.certificate_id`). */
+  certificateId?: string | null;
+  /** Originating `/check` id when the certificate came from a `/check` run. */
+  checkId?: string | null;
+  /** Originating `/review` id when the certificate came from a `/review` run. */
+  reviewId?: string | null;
 }
 
 /**
@@ -267,6 +290,7 @@ export type WebhookEvent =
   | VerificationCancelled
   | VerificationNeedsInput
   | CertificateTimestamped
+  | CertificateWithdrawn
   | WebhookEventBase; // catch-all for forward compatibility
 
 export function has(o: Record<string, unknown>, key: string): boolean {
@@ -290,6 +314,7 @@ export interface WebhookEventMap {
   "verification.cancelled": VerificationCancelled & { verification: TaskStatus };
   "verification.needs_input": VerificationNeedsInput & { verification: TaskStatus };
   "certificate.timestamped": CertificateTimestamped;
+  "certificate.withdrawn": CertificateWithdrawn;
   "review.completed": ReviewCompleted;
   "review.failed": ReviewFailed;
   "review.cancelled": ReviewCancelled;
@@ -329,22 +354,34 @@ function isArray(v: unknown): boolean {
   return Array.isArray(v);
 }
 
-/** The members a `ReviewFull` cannot be read without (the rest are filled when parsed). */
+/** The members a `ReviewFull` cannot be read without (accepts both canonical `findings`-only and legacy list shapes). */
 function isReviewShape(v: unknown): boolean {
   const r = asObject(v);
-  return (
-    !!r &&
-    typeof r["review_id"] === "string" &&
-    typeof r["status"] === "string" &&
+  if (!r || typeof r["review_id"] !== "string" || typeof r["status"] !== "string") return false;
+  if (asObject(r["credits"]) === null) return false;
+  if (has(r, "summary") && asObject(r["summary"]) === null) return false;
+  const listFields = [
+    "findings",
+    "issues",
+    "failures",
+    "claims",
+    "citations",
+    "citation_issues",
+    "citation_failures",
+  ] as const;
+  for (const key of listFields) {
+    if (has(r, key) && !isArray(r[key])) return false;
+  }
+  const hasCanonical = isArray(r["findings"]);
+  const hasLegacy =
     isArray(r["issues"]) &&
     isArray(r["failures"]) &&
     isArray(r["claims"]) &&
     isArray(r["citations"]) &&
     isArray(r["citation_issues"]) &&
     isArray(r["citation_failures"]) &&
-    asObject(r["summary"]) !== null &&
-    asObject(r["credits"]) !== null
-  );
+    asObject(r["summary"]) !== null;
+  return hasCanonical || hasLegacy;
 }
 
 /** The members a `Citecheck` cannot be read without (the lists are filled when parsed). */
@@ -408,7 +445,9 @@ export function isEvent<K extends keyof WebhookEventMap>(
     if (typeof verification["task_id"] !== "string") return false;
     return kind !== "verification.completed" || asObject(verification["result"]) !== null;
   }
-  if (kind === "certificate.timestamped") return asObject(raw["coverage"]) !== null;
+  if (kind === "certificate.timestamped" || kind === "certificate.withdrawn") {
+    return asObject(raw["coverage"]) !== null;
+  }
   // The nested review / check must be in the state the event names.
   if (kind.startsWith("review.")) {
     return isReviewShape(e["review"]) && nestedStatus(e["review"]) === kind.slice("review.".length);

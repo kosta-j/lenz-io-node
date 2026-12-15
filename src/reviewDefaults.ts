@@ -1,6 +1,7 @@
 import {
   normalizeCheck,
   normalizeCitecheck,
+  normalizeFailureBlock,
   normalizeReview,
   normalizeReviewListItem,
 } from "./compat.js";
@@ -284,5 +285,28 @@ export function normalizeReviewList(body: unknown, legacyAliases = true): unknow
     items: (body["items"] as unknown[]).map((item) =>
       withReviewListItemDefaults(item, legacyAliases),
     ),
+  };
+}
+
+/**
+ * Normalizes a `GET /checks` response: normalizes each item's `failure` and
+ * `stats` defaults when `legacyAliases` is enabled.
+ */
+export function normalizeCheckList(body: unknown, legacyAliases = true): unknown {
+  if (!legacyAliases) return body;
+  if (!isObject(body) || !Array.isArray(body["items"])) return body;
+  return {
+    ...body,
+    items: (body["items"] as unknown[]).map((item) => {
+      if (!isObject(item)) return item;
+      const row: Record<string, unknown> = { ...item };
+      if (row["failure"] !== undefined) {
+        row["failure"] = normalizeFailureBlock(row["failure"]);
+      }
+      if (isObject(row["stats"])) {
+        row["stats"] = normalizeStatsDefaults(row["stats"]);
+      }
+      return row;
+    }),
   };
 }
