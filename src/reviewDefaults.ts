@@ -43,10 +43,19 @@ function normalizeTriageCountsDefaults(triage: Record<string, unknown>): Record<
 function normalizeStatsDefaults(stats: Record<string, unknown>): Record<string, unknown> {
   const s = { ...stats };
   if (s["completed"] === undefined && s["checked"] !== undefined) s["completed"] = s["checked"];
+  if (s["checked"] === undefined && typeof s["completed"] === "number") {
+    s["checked"] = s["completed"];
+  }
   if (s["triage"] === undefined) {
     s["triage"] = null;
   } else if (isObject(s["triage"])) {
     s["triage"] = normalizeTriageCountsDefaults(s["triage"]);
+  }
+  if (s["issues"] === undefined && isObject(s["triage"])) {
+    const t = s["triage"] as Record<string, unknown>;
+    s["issues"] =
+      (typeof t["fix"] === "number" ? t["fix"] : 0) +
+      (typeof t["review"] === "number" ? t["review"] : 0);
   }
   if (s["sources"] === undefined) s["sources"] = null;
   if (s["domains"] === undefined) s["domains"] = null;
@@ -62,9 +71,25 @@ function normalizeWarningsDefaults(warnings: unknown[]): unknown[] {
   });
 }
 
+function outcomeFromResult(result: unknown): unknown {
+  if (
+    result === "clean" ||
+    result === "issues_found" ||
+    result === "incomplete" ||
+    result === "unchecked"
+  ) {
+    return result;
+  }
+  if (result === "failed") return "unchecked";
+  return null;
+}
+
 function fillRunMetaDefaults(b: Record<string, unknown>): void {
   if (b["result"] === undefined && b["outcome"] !== undefined) {
     b["result"] = b["outcome"];
+  }
+  if (b["outcome"] === undefined && b["result"] !== undefined) {
+    b["outcome"] = outcomeFromResult(b["result"]);
   }
   if (isObject(b["progress"])) {
     b["progress"] = normalizeRunProgressDefaults(b["progress"]);
@@ -96,6 +121,9 @@ function normalizeFindingsDefaults(findings: unknown[]): unknown[] {
       "failure",
     ]) {
       if (row[k] === undefined) row[k] = null;
+    }
+    if (row["is_issue"] === undefined) {
+      row["is_issue"] = row["triage"] === "fix" || row["triage"] === "review";
     }
     if (isObject(row["suggestion"])) {
       const s = { ...row["suggestion"] };
@@ -183,6 +211,17 @@ export function withReviewDefaults<T>(body: T, legacyAliases = true): T {
   // Both response shapes first, so a default never sits beside a value the
   // server sent under the other name.
   const b = { ...(normalizeReview(body) as Record<string, unknown>) };
+  // Back-fill legacy list containers when a stripped canonical response omits
+  // them, so 2.x callers and webhook handlers iterating `review.issues`,
+  // `review.failures`, `review.claims`, or `review.citations` never throw.
+  if (Array.isArray(b["findings"])) {
+    b["issues"] ??= [];
+    b["failures"] ??= [];
+    if (b["view"] !== "issues") {
+      b["claims"] ??= [];
+      b["citations"] ??= [];
+    }
+  }
   b["citation_issues"] ??= [];
   b["citation_failures"] ??= [];
   // Only the full view carries rows: `citations` sits beside `claims`.
@@ -224,7 +263,42 @@ export function withReviewDefaults<T>(body: T, legacyAliases = true): T {
   return b as T;
 }
 
+function synthesizedSummaryFromStats(b: Record<string, unknown>): Record<string, unknown> {
+  const stats = isObject(b["stats"]) ? b["stats"] : null;
+  const completed = typeof stats?.["completed"] === "number" ? stats["completed"] : 0;
+  const unchecked = typeof stats?.["unchecked"] === "number" ? stats["unchecked"] : 0;
+  const issues =
+    typeof stats?.["issues"] === "number"
+      ? stats["issues"]
+      : isObject(stats?.["triage"])
+        ? (typeof stats["triage"]["fix"] === "number" ? stats["triage"]["fix"] : 0) +
+          (typeof stats["triage"]["review"] === "number" ? stats["triage"]["review"] : 0)
+        : 0;
+  return {
+    claims_selected: completed,
+    claims_found: completed + unchecked,
+    claim_limit: 0,
+    claim_limit_exceeded: unchecked > 0,
+    claim_limit_reached: unchecked > 0,
+    input_truncated: false,
+    assessments: null,
+    verifications: null,
+    issues,
+    citations_found: null,
+    citations_selected: null,
+    citation_limit: null,
+    citation_limit_exceeded: null,
+    citation_limit_reached: null,
+    citation_checks: null,
+    citation_issues: 0,
+    citations_skipped: null,
+  };
+}
+
 function fillSummaryPolicyDefaults(b: Record<string, unknown>): void {
+  if (b["summary"] === undefined && (Array.isArray(b["findings"]) || isObject(b["stats"]))) {
+    b["summary"] = synthesizedSummaryFromStats(b);
+  }
   const summary = b["summary"];
   if (summary && typeof summary === "object" && !Array.isArray(summary)) {
     const s = { ...(summary as Record<string, unknown>) };
@@ -267,6 +341,9 @@ export function withReviewListItemDefaults<T>(body: T, legacyAliases = true): T 
   if (b["result"] === undefined && b["outcome"] !== undefined) {
     b["result"] = b["outcome"];
   }
+  if (b["outcome"] === undefined && b["result"] !== undefined) {
+    b["outcome"] = outcomeFromResult(b["result"]);
+  }
   if (isObject(b["stats"])) {
     b["stats"] = normalizeStatsDefaults(b["stats"]);
   }
@@ -289,8 +366,8 @@ export function normalizeReviewList(body: unknown, legacyAliases = true): unknow
 }
 
 /**
- * Normalizes a `GET /checks` response: normalizes each item's `failure` and
- * `stats` defaults when `legacyAliases` is enabled.
+ * Normalizes a `GET /checks` response: normalizes each item's `failure`,
+ * run metadata (`result`/`outcome`, `stats`), and defaults when `legacyAliases` is enabled.
  */
 export function normalizeCheckList(body: unknown, legacyAliases = true): unknown {
   if (!legacyAliases) return body;
@@ -303,9 +380,7 @@ export function normalizeCheckList(body: unknown, legacyAliases = true): unknown
       if (row["failure"] !== undefined) {
         row["failure"] = normalizeFailureBlock(row["failure"]);
       }
-      if (isObject(row["stats"])) {
-        row["stats"] = normalizeStatsDefaults(row["stats"]);
-      }
+      fillRunMetaDefaults(row);
       return row;
     }),
   };

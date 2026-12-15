@@ -29,13 +29,13 @@
  * remain supported for backward compatibility.
  *
  * ```ts
- * import { Lenz } from 'lenz-io';
+ * import { Lenz, isFlagged } from 'lenz-io';
  * const client = new Lenz(); // reads LENZ_API_KEY
  *
  * // 1. Review a whole draft (/review -> review.findings)
  * const review = await client.reviewAndWait({ text: draft, maxChecks: 30, suggestEdits: true });
  * for (const f of review.findings) {
- *   if (f.is_issue) console.log(f.verifier, f.verdict, f.statement, f.suggestion?.rewrite);
+ *   if (isFlagged(f)) console.log(f.verifier, f.triage, f.verdict, f.statement, f.suggestion?.rewrite);
  * }
  *
  * // 2. Extract checkable statements (/extract -> out.statements)
@@ -1242,11 +1242,12 @@ function isCitecheckBody(body: unknown, citecheckId: string): body is Citecheck 
 }
 
 /**
- * Whether a review body carries its required list(s): either canonical
- * `findings[]` or legacy `issues[]`/`failures[]`/`claims[]`, with no present
- * list field holding a non-array value.
+ * Whether a review body represents a full review with its required list(s):
+ * either canonical `findings[]` or legacy `issues[]`/`failures[]`/`claims[]`,
+ * with no non-full `view` and no present list field holding a non-array value.
  */
 function hasReviewLists(b: Record<string, unknown>): boolean {
+  if (b["view"] !== undefined && b["view"] !== "full") return false;
   const hasCanonical = Array.isArray(b["findings"]);
   const hasLegacy =
     Array.isArray(b["issues"]) && Array.isArray(b["failures"]) && Array.isArray(b["claims"]);
@@ -4834,7 +4835,11 @@ export class Lenz {
       if (esc.maxAssessments !== undefined) wireEsc.max_assessments = esc.maxAssessments;
       if (esc.maxVerifications !== undefined) wireEsc.max_verifications = esc.maxVerifications;
       if (esc.maxCitations !== undefined) wireEsc.max_citations = esc.maxCitations;
-      if (esc.suggestEdits !== undefined) wireEsc.suggest_edits = esc.suggestEdits;
+      // Flat top-level `options.suggestEdits` wins over nested `escalate.suggestEdits`
+      // so we never send conflicting values on the wire.
+      if (options.suggestEdits === undefined && esc.suggestEdits !== undefined) {
+        wireEsc.suggest_edits = esc.suggestEdits;
+      }
     }
     // Flat convenience escalation options merge over or initialize wireEsc
     if (options.verdicts !== undefined) wireEsc.verdicts = options.verdicts;

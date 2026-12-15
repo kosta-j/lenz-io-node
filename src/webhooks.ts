@@ -397,6 +397,9 @@ function buildEvent(payload: Record<string, unknown>): WebhookEvent {
       event,
       coverage,
     };
+    // Preserve 2.x shape on legacy certificate.timestamped payloads that carry
+    // no top-level certificate_id/check_id; populate them whenever sent at top
+    // level (and fall back to coverage.certificate_id on certificate.withdrawn).
     if (typeof payload["certificate_id"] === "string") {
       certEvent.certificateId = payload["certificate_id"];
     } else if (

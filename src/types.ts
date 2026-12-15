@@ -2357,7 +2357,7 @@ export interface Finding extends RawBody {
   /**
    * @deprecated Read `triage` (or use `isFlagged(finding)`).
    */
-  is_issue?: boolean;
+  is_issue: boolean;
   statement: string | null;
   positions: Position[] | null;
   verdict: FindingVerdict | null;
@@ -2416,12 +2416,12 @@ export interface Stats extends RawBody {
    * Total statements and citations checked.
    * @deprecated Read `completed`.
    */
-  checked?: number;
+  checked: number;
   /**
    * Findings flagged as issues (`is_issue === true`).
    * @deprecated Read `triage`.
    */
-  issues?: number;
+  issues: number;
   /** Checks that failed before reaching a verdict. */
   failed: number;
   /** Additional statements or citations found past the configured check budget. */
@@ -2563,7 +2563,7 @@ export interface ReviewListItem extends RawBody {
   /**
    * @deprecated Read `result`.
    */
-  outcome?: ReviewOutcome | null;
+  outcome: ReviewOutcome | null;
   created_at: string;
   completed_at: string | null;
   language: string;
@@ -3220,7 +3220,7 @@ export interface CheckResult extends RawBody, ResponseMeta {
   /**
    * @deprecated Read `result`.
    */
-  outcome?: ReviewOutcome | null;
+  outcome: ReviewOutcome | null;
   created_at: string;
   completed_at: string | null;
   language: string;
@@ -3264,7 +3264,7 @@ export interface CheckSummary extends RawBody {
   language: string;
   stats: Stats;
   credits: ReviewCredits;
-  failure: Failure | null;
+  failure: (Omit<Failure, "failure_reason"> & { failure_reason?: string | null }) | null;
   purged: boolean;
 }
 

@@ -354,10 +354,11 @@ function isArray(v: unknown): boolean {
   return Array.isArray(v);
 }
 
-/** The members a `ReviewFull` cannot be read without (accepts both canonical `findings`-only and legacy list shapes). */
+/** The members a `ReviewFull` cannot be read without (accepts both canonical `findings`-only and legacy list shapes; rejects non-full views). */
 function isReviewShape(v: unknown): boolean {
   const r = asObject(v);
   if (!r || typeof r["review_id"] !== "string" || typeof r["status"] !== "string") return false;
+  if (has(r, "view") && r["view"] !== "full") return false;
   if (asObject(r["credits"]) === null) return false;
   if (has(r, "summary") && asObject(r["summary"]) === null) return false;
   const listFields = [

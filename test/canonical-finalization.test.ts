@@ -4,6 +4,7 @@ import { describe, expect, expectTypeOf, it, vi } from "vitest";
 
 import {
   Lenz,
+  LenzInvalidResponseError,
   LenzNotFoundError,
   LenzValidationError,
   LenzWebhooks,
@@ -149,6 +150,32 @@ describe("canonical request serialization: suggest_edits and escalate", () => {
     expect(form.get("suggest_edits")).toBe("true");
     expect(JSON.parse(String(form.get("escalate")))).toEqual({ max_assessments: 8 });
   });
+
+  it("reviewFile() gives flat suggestEdits precedence over nested escalate.suggestEdits without conflicting wire keys", async () => {
+    const { fetch, calls } = makeFetch([
+      { status: 202, body: { review_id: "rf4", status: "queued" } },
+      { status: 202, body: { review_id: "rf5", status: "queued" } },
+    ]);
+    const client = new Lenz({ apiKey: "lenz_t", fetch });
+
+    await client.reviewFile(new Uint8Array([1, 2, 3]), {
+      filename: "draft.pdf",
+      escalate: { maxAssessments: 5, suggestEdits: true },
+      suggestEdits: false,
+    });
+    const form1 = calls[0]!.init.body as FormData;
+    expect(form1.get("suggest_edits")).toBe("false");
+    expect(JSON.parse(String(form1.get("escalate")))).toEqual({ max_assessments: 5 });
+
+    await client.reviewFile(new Uint8Array([1, 2, 3]), {
+      filename: "draft.pdf",
+      escalate: { suggestEdits: true },
+      suggestEdits: false,
+    });
+    const form2 = calls[1]!.init.body as FormData;
+    expect(form2.get("suggest_edits")).toBe("false");
+    expect(form2.get("escalate")).toBeNull();
+  });
 });
 
 // ── 2. verifiers option on review / reviewAndWait / reviewFile / reviewFileAndWait ──
@@ -271,6 +298,8 @@ describe("check history and delete methods", () => {
     language: "en",
     stats: {
       completed: 2,
+      checked: 2,
+      issues: 1,
       triage: { fix: 1, review: 0, ok: 1, not_checked: 0 },
       failed: 0,
       unchecked: 0,
@@ -409,6 +438,10 @@ describe("check history and delete methods", () => {
     expect(await client.deleteCheck("chk_1")).toBe(true);
 
     // 404 from a different API version is NOT swallowed as idempotent success.
+    await expect(client.deleteCheck("chk_1")).rejects.toMatchObject({
+      statusCode: 404,
+      servedVersion: "2026-05-13",
+    });
     await expect(client.deleteCheck("chk_1")).rejects.toBeInstanceOf(LenzNotFoundError);
 
     // Invalid path id rejected before network.
@@ -540,6 +573,22 @@ describe("certificate list and download methods", () => {
 
     await expect(client.getCertificate("")).rejects.toBeInstanceOf(LenzValidationError);
   });
+
+  it("listCertificates() and getCertificate() behave identically with legacyAliases: false", async () => {
+    const { fetch } = makeFetch([
+      { status: 200, body: { items: [CERT_SUMMARY], total: 1, page: 1, page_size: 20 } },
+      { status: 200, body: CERT_DOC },
+    ]);
+    const client = new Lenz({ apiKey: "lenz_t", fetch, legacyAliases: false });
+
+    const page = await client.listCertificates();
+    expect(page.items).toHaveLength(1);
+    expect(page.items[0]!.certificate_id).toBe("cert_deadbeef01");
+
+    const doc = await client.getCertificate("cert_deadbeef01");
+    expect(doc.certificate_id).toBe("cert_deadbeef01");
+    expect(doc.signature).toBe("sig_xyz");
+  });
 });
 
 // ── 4. certificate.withdrawn webhook event & top-level certificate_id / check_id ──
@@ -643,9 +692,9 @@ describe("certificate.withdrawn and certificate.* top-level ids", () => {
   });
 });
 
-// ── 5. Bucket C stripped canonical payloads ───────────────────────────────
+// ── 5. Stripped canonical payloads without deprecated fields ───────────────
 
-describe("Bucket C resilience: stripped canonical payloads without deprecated fields", () => {
+describe("canonical response resilience: stripped payloads without deprecated fields", () => {
   const STRIPPED_FINDING = {
     index: 0,
     verifier: "fact",
@@ -787,6 +836,8 @@ describe("Bucket C resilience: stripped canonical payloads without deprecated fi
     async (legacyAliases) => {
       const { fetch } = makeFetch([
         { status: 202, body: { review_id: "rev_c1", status: "queued" } },
+        { status: 200, body: STRIPPED_REVIEW_COMPLETED },
+        { status: 202, body: { review_id: "rev_c1", status: "queued" } },
         { status: 200, body: STRIPPED_REVIEW_RUNNING },
         { status: 200, body: STRIPPED_REVIEW_COMPLETED },
         { status: 200, body: { ...STRIPPED_REVIEW_COMPLETED, status: "cancelled" } },
@@ -814,6 +865,13 @@ describe("Bucket C resilience: stripped canonical payloads without deprecated fi
       ]);
       const client = new Lenz({ apiKey: "lenz_t", fetch, legacyAliases });
 
+      const started = await client.review({ text: "Paris is in Germany." });
+      expect(started.review_id).toBe("rev_c1");
+
+      const direct = await client.getReview("rev_c1");
+      expect(direct.findings).toHaveLength(1);
+      expect(direct.result).toBe("issues_found");
+
       vi.useFakeTimers();
       try {
         const waitPromise = client.reviewAndWait(
@@ -828,6 +886,25 @@ describe("Bucket C resilience: stripped canonical payloads without deprecated fi
         expect(isFlagged(done.findings[0]!)).toBe(true);
         expect(done.stats?.completed).toBe(1);
         expect(done.stats?.triage?.fix).toBe(1);
+        if (legacyAliases) {
+          expect(done.findings[0]!.is_issue).toBe(true);
+          expect(done.stats?.checked).toBe(1);
+          expect(done.stats?.issues).toBe(1);
+          expect(done.outcome).toBe("issues_found");
+          expect(done.issues).toEqual([]);
+          expect(done.failures).toEqual([]);
+          expect(done.claims).toEqual([]);
+          expect(done.citations).toEqual([]);
+          expect(done.summary.issues).toBe(1);
+          expect(done.more_claims).toBeNull();
+          expect(done.more_citations).toBeNull();
+        } else {
+          expect("issues" in done).toBe(false);
+          expect("claims" in done).toBe(false);
+          expect("summary" in done).toBe(false);
+          expect("outcome" in done).toBe(false);
+          expect("is_issue" in done.findings[0]!).toBe(false);
+        }
       } finally {
         vi.useRealTimers();
       }
@@ -839,41 +916,72 @@ describe("Bucket C resilience: stripped canonical payloads without deprecated fi
       expect(list.items).toHaveLength(1);
       expect(list.items[0]!.result).toBe("issues_found");
       expect(list.items[0]!.stats?.completed).toBe(1);
+      if (legacyAliases) {
+        expect(list.items[0]!.outcome).toBe("issues_found");
+        expect(list.items[0]!.stats?.checked).toBe(1);
+        expect(list.items[0]!.stats?.issues).toBe(1);
+        expect(list.items[0]!.summary.issues).toBe(1);
+      }
     },
   );
 
-  it("ReviewFailedError handles stripped canonical failed review without failure_reason", async () => {
-    const strippedFailed = {
+  it("rejects view: 'issues' responses when a full review is required", async () => {
+    const issuesOnlyBody = {
       ...STRIPPED_REVIEW_COMPLETED,
-      status: "failed",
-      result: "failed",
-      findings: [],
-      failure: {
-        code: "no_checkable_claim",
-        detail: "No checkable factual statement found.",
-        hint: "Include a verifiable claim.",
-        failure_class: "invalid_input",
-        retryable: false,
-        docs_url: "https://lenz.io/docs/errors#no-checkable-claim",
-      },
+      view: "issues",
     };
-    const { fetch } = makeFetch([
-      { status: 202, body: { review_id: "rev_c1", status: "queued" } },
-      { status: 200, body: strippedFailed },
-    ]);
-    const client = new Lenz({ apiKey: "lenz_t", fetch, legacyAliases: false });
+    const { fetch } = makeFetch([{ status: 200, body: issuesOnlyBody }]);
+    const client = new Lenz({ apiKey: "lenz_t", fetch, maxRetries: 0 });
 
-    await expect(
-      client.reviewAndWait({ text: "Hello." }, { timeoutMs: 1000 }),
-    ).rejects.toBeInstanceOf(ReviewFailedError);
+    await expect(client.cancelReview("rev_c1")).rejects.toBeInstanceOf(LenzInvalidResponseError);
 
-    // Direct construction on a raw canonical object without failure_reason also preserves code
-    const directErr = new ReviewFailedError(
-      strippedFailed as unknown as ConstructorParameters<typeof ReviewFailedError>[0],
-    );
-    expect(directErr.errorCode).toBe("no_checkable_claim");
-    expect(directErr.failureClass).toBe("invalid_input");
+    const issuesWebhook = signAndParse({
+      event: "review.completed",
+      event_id: "evt_rc_issues",
+      review_id: "rev_c1",
+      status: "completed",
+      review: issuesOnlyBody,
+      attempt: 1,
+      delivered_at: new Date().toISOString(),
+    });
+    expect(isEvent(issuesWebhook, "review.completed")).toBe(false);
   });
+
+  it.each([true, false])(
+    "ReviewFailedError handles stripped canonical failed review (legacyAliases=%s)",
+    async (legacyAliases) => {
+      const strippedFailed = {
+        ...STRIPPED_REVIEW_COMPLETED,
+        status: "failed",
+        result: "failed",
+        findings: [],
+        failure: {
+          code: "no_checkable_claim",
+          detail: "No checkable factual statement found.",
+          hint: "Include a verifiable claim.",
+          failure_class: "invalid_input",
+          retryable: false,
+          docs_url: "https://lenz.io/docs/errors#no-checkable-claim",
+        },
+      };
+      const { fetch } = makeFetch([
+        { status: 202, body: { review_id: "rev_c1", status: "queued" } },
+        { status: 200, body: strippedFailed },
+      ]);
+      const client = new Lenz({ apiKey: "lenz_t", fetch, legacyAliases });
+
+      await expect(
+        client.reviewAndWait({ text: "Hello." }, { timeoutMs: 1000 }),
+      ).rejects.toBeInstanceOf(ReviewFailedError);
+
+      // Direct construction on a raw canonical object without failure_reason also preserves code.
+      const directErr = new ReviewFailedError(
+        strippedFailed as unknown as ConstructorParameters<typeof ReviewFailedError>[0],
+      );
+      expect(directErr.errorCode).toBe("no_checkable_claim");
+      expect(directErr.failureClass).toBe("invalid_input");
+    },
+  );
 
   it.each([true, false])(
     "check(), getCheck(), checkAndWait(), and cancelCheck() handle stripped canonical payloads (legacyAliases=%s)",
@@ -887,11 +995,22 @@ describe("Bucket C resilience: stripped canonical payloads without deprecated fi
         findings: [],
       };
       const { fetch } = makeFetch([
+        { status: 200, body: STRIPPED_CHECK_COMPLETED },
+        { status: 200, body: STRIPPED_CHECK_COMPLETED },
         { status: 202, body: strippedQueued },
         { status: 200, body: STRIPPED_CHECK_COMPLETED },
         { status: 200, body: { ...STRIPPED_CHECK_COMPLETED, status: "cancelled" } },
       ]);
       const client = new Lenz({ apiKey: "lenz_t", fetch, legacyAliases });
+
+      const directSubmit = await client.check({
+        verifier: "fact",
+        items: ["Paris is in Germany."],
+      });
+      expect(directSubmit.findings).toHaveLength(1);
+
+      const directGet = await client.getCheck("chk_c1");
+      expect(directGet.result).toBe("issues_found");
 
       const done = await client.checkAndWait(
         { verifier: "fact", items: ["Paris is in Germany."] },
@@ -901,7 +1020,16 @@ describe("Bucket C resilience: stripped canonical payloads without deprecated fi
       expect(done.result).toBe("issues_found");
       expect(done.findings).toHaveLength(1);
       expect(isFlagged(done.findings[0]!)).toBe(true);
-      expect("outcome" in done).toBe(false);
+      if (legacyAliases) {
+        expect(done.outcome).toBe("issues_found");
+        expect(done.findings[0]!.is_issue).toBe(true);
+        expect(done.stats?.checked).toBe(1);
+        expect(done.stats?.issues).toBe(1);
+      } else {
+        expect("outcome" in done).toBe(false);
+        expect("is_issue" in done.findings[0]!).toBe(false);
+        expect("checked" in (done.stats ?? {})).toBe(false);
+      }
 
       const cancelled = await client.cancelCheck("chk_c1");
       expect(cancelled.status).toBe("cancelled");
@@ -949,7 +1077,14 @@ describe("Bucket C resilience: stripped canonical payloads without deprecated fi
     expect(isEvent(evt, "review.completed")).toBe(true);
     if (isEvent(evt, "review.completed")) {
       expect(evt.review.findings).toHaveLength(1);
+      expect(evt.review.findings[0]!.is_issue).toBe(true);
       expect(evt.review.result).toBe("issues_found");
+      expect(evt.review.outcome).toBe("issues_found");
+      expect(evt.review.issues).toEqual([]);
+      expect(evt.review.failures).toEqual([]);
+      expect(evt.review.claims).toEqual([]);
+      expect(evt.review.citations).toEqual([]);
+      expect(evt.review.summary.issues).toBe(1);
     }
 
     // Corrupt list type still fails to narrow even when findings[] is present.
