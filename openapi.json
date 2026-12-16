@@ -3,7 +3,7 @@
   "info": {
     "title": "Lenz \u2014 Accuracy Verification API",
     "version": "1.0.0",
-    "description": "# Document review, statement extraction, and targeted verifier checks\n\nA unified verification model: pull statements from a document, run verifiers (`fact`, `citation`, `math`, `visual`, `logic`), and read back `findings[]` with issues and suggested edits; `/review` runs the whole workflow in one call.\n\n- `POST /review` (and `POST /review/file`) \u2014 review a whole draft, public URL, or uploaded file in 2-4 min: extract statements, run all five verifiers (`fact`, `citation`, `math`, `visual`, `logic`) up to `max_checks` (0 to 100, default 30), automatically escalate factual statements that need broader source research at no extra charge, and return `findings[]`, `unchecked[]` overflow items, and `suggestion` (`rewrite` and `edits`). Async; 1 check per factual statement and 1 check per checked citation (clean `math`, `visual`, and `logic` checks pass silently at 0 charge; surfaced issues count toward `max_checks`; unreadable citations are refunded; [citation guide](https://lenz.io/docs/citations)). `unchecked[]` lists what the review found beyond `max_checks`, at no charge; pass items to `/check` with `review_id` to check the rest.\n- `POST /extract` (and `POST /extract/file`) \u2014 enumerate every major checkable statement in a document (up to 100, most check-worthy first, plain text up to 150k chars), or in a public web page (up to 50k chars), Google Doc, PDF, YouTube video, image, or audio file; an optional `focus` narrows the list to the statements you care about, and `locate: true` keeps only the statements traced back to the text, with where each is made in `statements[].positions`. Costs 1 check per uncached call returning at least one statement (0 when empty or cached; daily cap 1,000/account/day).\n- `POST /check` \u2014 run a specific verifier (`fact`, `citation`, `math`, or `logic`) on 1 to 20 items and get back `findings[]`. Adaptive `fact` verification settles synchronously (`200`) when the initial panel suffices or continues source research asynchronously (`202`, polled at `GET /checks/{check_id}`) at 1 check per statement with 0 extra charge on escalation (1 check per checked citation; standalone `math` and `logic` items cost 1 check each).\n\n## Built for teams whose AI output is async or document-shaped\n\nLegal-memo generators, AI deep-research, due-diligence platforms, vertical agents producing structured deliverables, \"report-as-a-service\" companies. `/check` handles targeted statement and citation gates too \u2014 settling straightforward statements in seconds and escalating complex ones automatically.\n\n## API versions\n\nLenz versions the shape of its responses by date. This reference describes `2026-10-11`, the current version: send `X-Lenz-API-Version: 2026-10-11` on every request, and read `X-Lenz-API-Version` on every response. A field marked `deprecated: true` may be removed with at least 30 days' notice.\n\nOn February 1, 2027 at 00:00 UTC, version `2026-05-13` is removed: a request that names it, or an earlier date, gets `400`, and a request without the header gets `2026-10-11` whatever the account's age. Deprecated endpoints return `410 Gone` from the same moment, and deprecated fields are removed from `/review`, `/review/file`, `/extract` and `/check`. Affected responses already carry `Deprecation` and `Sunset` headers. What changes and how to move: [https://lenz.io/docs/api-versions#sunset-2027-02-01](https://lenz.io/docs/api-versions#sunset-2027-02-01).\n\n## Install the SDK\n\n```bash\npip install lenz-io      # Python\nnpm install lenz-io      # Node / TypeScript\n```\n\nSource on GitHub: [lenz-io-python](https://github.com/lenzhq/lenz-io-python) \u00b7 [lenz-io-node](https://github.com/lenzhq/lenz-io-node).\n\n## The canonical integration: one /review call\n\n```python\nfrom lenz_io import Lenz\nclient = Lenz(api_key=\"lenz_...\")\n\n# Extract, run all verifiers, and escalate doubtful statements in one call (async, 2-4 min)\ndraft = \"The EU AI Act took effect in March 2024. It sorts AI systems into four risk tiers.\"\nreview = client.review_and_wait(text=draft, max_checks=30, suggest_edits=True)\nfor f in review.findings:\n    print(f.verifier, f.verdict, f.statement, f.suggestion.rewrite if f.suggestion else None)\n```\n\nBy default `max_checks` is 30 across all five verifiers, and deeper source investigations on uncertain or flagged factual statements run automatically at no extra charge. A resend with the same `Idempotency-Key` within 24 hours returns the same review; a new key is a new review. The one exception is a review that failed with `insufficient_credits`: it charged nothing, so once your balance covers it the same request starts a new review.\n\n## The primitives, call by call: extract \u2192 check\n\n```python\nfrom lenz_io import Lenz\nclient = Lenz(api_key=\"lenz_...\")\n\n# 1. Enumerate the factual statements in your model output\n# extracted.statements lists every statement found, most check-worthy first:\n# always a list (one entry for one statement, [] for none).\n# Pass focus=\"market size and competitors\" to narrow the list;\n# status is \"no_match\" when the document has statements but none match.\nextracted = client.extract(text=llm_output)\nstatements = [s.statement for s in extracted.statements]\n\n# 2. Adaptive fact check on up to 20 statements per call: settles immediately\n# or polls automatically when deeper source research runs (no extra charge).\nchecked = client.check_and_wait(verifier=\"fact\", statements=statements[:20]).findings if statements else []\nfor f in checked:\n    if f.status == \"completed\":\n        sources = [s.url for s in f.fact.sources] if f.fact else []\n        print(f.verdict, f.confidence, f.rationale, sources)\n```\n\n## How full fact verification works under the hood\n\nFraming \u2192 Research \u2192 Panel Review (independent reviewers across multiple models from different vendors, escalating when they disagree) \u2192 Conclusion.\n\n### While /verify is running\n\n`GET /verify/status/{task_id}` answers one of five shapes, keyed on `status`: `processing`, `needs_input`, `completed`, `failed`, and, after you cancel the run (see Stopping a run), `cancelled`. Every one echoes `task_id`, and only the fields belonging to that shape are present \u2014 read the ones for the branch you are in, and treat an absent key as absent rather than empty.\n\nA `processing` body carries `progress`:\n\n```json\n{\"status\": \"processing\", \"task_id\": \"\u2026\",\n \"progress\": {\"step\": \"research\", \"index\": 2, \"total\": 4,\n              \"elapsed_seconds\": 42, \"poll_after_seconds\": 5}}\n```\n\n`step` is a closed set \u2014 `starting`, `framing`, `research`, `adjudication`, `conclusion` (plus retired `debate` on historical records) \u2014 so it is safe to switch on. `index` is the 1-based stage position (0 while `starting`) out of `total`; read `total` off the response rather than hard-coding it. `poll_after_seconds` is how long to wait before looking again, and `elapsed_seconds` is how long the run has been going \u2014 a measurement, not an estimate of what is left.\n\nNote that `index` is stage **position**, not elapsed work: the stages are uneven, so a progress bar driven by it will sit on `research` for roughly half the run.\n\n`progress` is **advisory**. It says the work is pending and which stage it is on; it is not a place to read results from. The verdict arrives once, under `result`, when `status` is `completed`.\n\n### When /verify asks for input\n\n`/verify` is not only submit-and-poll. `GET /verify/status/{task_id}` can terminate at `needs_input` \u2014 the submitted text held several claims, or was too vague to check as written \u2014 and the task waits rather than guessing which claim you meant. Several claims in one sentence count the same as several sentences.\n\nResolve it with `POST /verify/{task_id}/select`, passing the exact wording of the claim(s) you want from the ones the status offered. Selection is **by text, not index**; anything that was not offered is rejected with a 422. Each selected claim fans out into its own pipeline, so the response carries one `task_id` per claim \u2014 poll each the way you would a fresh `/verify`.\n\nClaims returned by `/extract` skip this entirely: submitted verbatim, they are never bounced back for rephrasing.\n\n### Verification warranty\n\nEvery fact check a paid Pro or Scale account runs is evaluated against the Covered Verification warranty gate. Qualifying checks carry a contractual warranty, reported via owner-only `fact.coverage` on completed `fact` findings in `POST /check`, `GET /checks/{check_id}`, `GET /reviews/{review_id}`, and the `review.completed` webhook (as well as `coverage` on completed `/verify/status/{task_id}`, `GET /verifications/{id}`, and `verification.completed`).\n\nIt is on by default, with no request field to set; an account on a Pro or Scale plan can turn certificates off on the API credentials page, for checks submitted from then on (reason `account`; a verification that already carries a certificate keeps it).\n\n`status` is `covered`, `pending_timestamp` or `uncovered`; `reasons` says why not, in a closed seven-value vocabulary. **If you publish automatically, key on the `certificate.timestamped` webhook, not `verification.completed`** \u2014 cover requires the qualified timestamp to precede what you publish, and `completed` fires while the qualified timestamp is still pending.\n\nFull wire format, the reason vocabulary and the offline verifier: [lenz.io/docs/coverage](https://lenz.io/docs/coverage). What is covered and what is not: [lenz.io/warranty](https://lenz.io/warranty).\n\n### When /verify fails\n\nA `failed` status (and the `verification.failed` webhook) carries a `failure` block. `code` says what a caller can do about it, a closed set: `no_checkable_claim` (send a checkable statement), `upstream_unavailable` (a provider or our own executor failed; retry), `internal` (retrying the same input will not help) and `cancelled`. `detail` is one sentence on the cause (which step stopped, or that the search was unavailable). `failure_class` says **why**, and `retryable` is derived from it:\n\n| `failure_class` | Meaning | `retryable` |\n|---|---|---|\n| `upstream_unavailable` | Model or search providers were rate-limited or down, the search for sources did not finish, or the task was never run \u2014 resubmit after a short wait | `true` |\n| `invalid_input` | Not a checkable claim | `false` |\n| `cancelled` | You stopped it with `POST /verify/{task_id}/cancel`; not charged | `false` |\n| `internal` | Anything else \u2014 retrying the same input will not help | `false` |\n\nBranch on `retryable`. `failure_class` and `code` are **closed sets**. A failed body also carries `docs_url`, pointing at the explanation of its class. A failed `/verify` is not charged.\n\n### When an /assess row, a review or a citation check fails\n\nThe same `failure` block, and one vocabulary for `code`: `no_checkable_claim`, `page_unreadable` (a link /review or /extract was sent could not be read), `upstream_unavailable` (a provider or the time budget; retry), `internal`, `cancelled`, `no_citations` and `insufficient_credits`. `detail` names the cause (out of time, no row could be assessed, ...). Branch on `retryable`, never on a list of codes.\n\n### No Public Record\n\nA claim whose central assertion no public record in the evidence settles (a private fact, an entity nothing records, a record that would carry it and was not found) completes with `verdict: \"No Public Record\"`, `lenz_score: null` and a `confidence`. It is an answer, charged like a verdict, never warranted and always private (`visibility` is ignored for it). It does not make the claim false. On a review it needs a closer look (`triage: \"review\"`, with no suggested edit; the review reads `result: \"needs_review\"` unless another finding has `triage: \"fix\"`).\n\n### Stopping a run\n\n`POST /verify/{task_id}/cancel` stops a verification that has not finished. A cancelled run is not charged and saves no verification; model work already under way is not billed to you, and the run stops at its next step. The call is safe to repeat and answers 200 in every state: `cancelled: true` with `status: \"cancelled\"`, or `cancelled: false` with `status: \"completed\"` (it finished first and was charged as usual) or `\"failed\"`. It needs no `Idempotency-Key`. An unknown task, another account's task and a task not submitted through the API answer 404 `not_found`; a task belonging to a `/review` answers 409 `use_review_cancel`. Each item of a `/verify/batch` has its own `task_id`, so cancel per task; there is no call for a whole batch. `POST /checks/{check_id}/cancel`, `POST /reviews/{review_id}/cancel`, and `POST /citechecks/{citecheck_id}/cancel` stop everything in a check, review, or citation check. They refund statement checks not yet served and citations not yet checked, and keep what was delivered charged.\n\nOne of those codes comes from framing rather than from a pipeline step and carries `failure_class: invalid_input`: `no_checkable_claim` (the input is not a checkable statement, or is too vague to have a checkable reading). A vague input that has a likely reading is verified on it, and the result's `claim` is that reading. On the webhook the same failure block rides in `verification.failure` on `verification.failed`.\n\n### What may change without notice\n\nNew keys may be added to status and webhook bodies at any time \u2014 ignore keys you do not recognise. Fields documented as **advisory** \u2014 `progress` and everything inside it \u2014 may also change or disappear without a version bump. The verdict fields under `result` may not: those change only with a versioned, announced release.\n\n## Common patterns\n\n- **Whole drafts & documents**: `POST /review` or `POST /review/file` (with optional `webhook_url`); handle `review.completed` (a `ReviewWebhookPayload`, deduped on `event_id`) and read `review.findings[]` (filter by `triage`, e.g. `triage == \"fix\"` or `\"review\"`) and the `suggestion` on each finding.\n- **Targeted statement or citation gates**: `POST /check` with `verifier: \"fact\"` or `\"citation\"`; settles synchronously (`200`) when the initial panel suffices or returns `202` for polling via `GET /checks/{check_id}`.\n- **Custom extraction pipelines**: `/extract` (`locate: true`) to pull checkable `statements[]` with positions, then batch selected items into `/check` (with optional `context` and `exclude_sources`).\n- **Private reference grounding**: pass `supplied_sources` on `/review`, `/review/file`, or `/check` to verify statements against internal reference documents alongside public web and registry sources.\n\n## What's in the response\n\nCanonical `FindingOut` fields across `/review` and `/check` (`findings[]`):\n\n- **`verifier`** \u2014 `\"fact\" | \"citation\" | \"math\" | \"visual\" | \"logic\"`.\n- **`verdict`** \u2014 `\"Accurate\" | \"Mostly accurate\" | \"Mixed\" | \"Mostly inaccurate\" | \"Inaccurate\" | \"No Public Record\"` for accuracy verifiers, or `\"Supported\" | \"Partly supported\" | \"Contradicted\" | \"Unsupported\" | \"Not checked\"` for `citation`.\n- **`triage`** \u2014 `\"fix\" | \"review\" | \"ok\" | \"not_checked\"`: `fix` needs a correction (Issues), `review` needs a closer look (Closer look), `ok` checks out (Checks out), and `not_checked` failed or was not checked (Unchecked).\n- **`confidence`** \u2014 `\"high\" | \"medium\" | \"low\"`; may be `null` on `citation` and `visual`.\n- **`rationale`** \u2014 concise explanation of what the verifier found.\n- **`suggestion`** \u2014 `rewrite` and `edits` when a correction is established.\n- **`fact` / `citation`** \u2014 verifier-specific detail (`fact.sources`, `fact.url`, and owner-only `fact.coverage`; `citation.cited`, `citation.resolved`, `citation.snippet`, `citation.reason`).\n\nLegacy claim-endpoint responses (`/verify`, `/verifications`, `/assess`) retain wire enum `\"True\" | \"Mostly True\" | \"Mixed\" | \"Mostly False\" | \"False\" | \"No Public Record\"`, `claim`, `lenz_score` (`null` for `\"No Public Record\"`), `executive_summary` (or `rationale` on `/assess`), `suggested_rewrite`, `sources`, and `audit`.\n\n## How the API is organized\n\n- **Review** \u2014 review a whole draft or file and get back `findings[]` with suggested edits.\n- **Extract** \u2014 pull checkable statements out of text, URLs, or files.\n- **Check** \u2014 run a specific verifier (`fact`, `citation`, `math`, or `logic`) on 1 to 20 items.\n- **Account** \u2014 your check balance, capability costs, and rate-limit usage.\n\n## Checks & usage\n\nOne pool of checks per account funds every billable call (`1 action = 1 check`):\n\n| Endpoint | Checks |\n|---|---|\n| `POST /review` (and `/review/file`) | 1 per uncached factual statement (automatic fact escalations cost 0 extra) + 1 per checked citation (unreadable or cached citations cost 0) + 1 per surfaced `math`/`visual`/`logic` issue (0 when clean); all count toward `max_checks` |\n| `POST /extract` (and `/extract/file`) | 1 per uncached call returning \u22651 statement (0 when empty or cached; rate limit 1,000 calls/account/day) |\n| `POST /check` | 1 per item on every verifier (`fact`, `citation`, `math`, `logic`), whether or not an issue is found (automatic fact escalations cost 0 extra; cached answers, unreadable or unchecked citations, and error rows cost 0) |\n| `POST /verify` / `POST /assess` (legacy) | 1 / 1 per statement (error and cached rows cost 0) |\n\nAn answer served from your account cache costs 0 (verdict cache TTL is 24 hours by default, 1 hour for time-sensitive statements; citation judgments cache for 24 hours), so a tool that resends a request is not charged twice. The exception is a check that mints a new warranty certificate.\n\n`GET /me/usage` reports the check balance under the wire key `credits` and the capability weights under `costs`.\n\n## Authentication\n\n1. [Create a Lenz account](https://lenz.io/auth).\n2. Generate an API key on the [API credentials](https://lenz.io/api-credentials) page.\n3. Send it on every request:\n   ```\n   Authorization: Bearer lenz_...\n   ```\n\nOr skip steps 1\u20132: **[lenz.io/setup](https://lenz.io/setup)** issues a test key and generates setup instructions for your environment \u2014 MCP client, SDK or plain HTTP \u2014 that you paste into your coding agent to do the wiring.\n\n### One balance, whichever door you come through\n\nLenz also runs a remote MCP server at `https://lenz.io/mcp`, so an agent can verify claims inside a conversation. It is **not** part of this surface \u2014 there are no MCP endpoints below, and its tools are documented at [lenz.io/integrations/mcp-server](https://lenz.io/integrations/mcp-server).\n\nIt matters here for one reason: that server is a client of this API. It takes the same `lenz_...` key and forwards it to the endpoints below, so MCP traffic spends from the same check balance, counts against the same rate limits, and shows up in `GET /me/usage` \u2014 there is no separate MCP quota to check, and a 402 can just as easily be an agent as your own code.\n\n## Idempotency\n\nSend an `Idempotency-Key` header on `POST /review`, `POST /extract`, `POST /check`, `POST /assess`, `POST /verify`, `POST /verify/batch`, `POST /verify/{task_id}/select`, and `POST /citecheck` so retries after a network drop do not spawn duplicate tasks or double-debit quota. The server caches the response body and returns it on replay; a re-used key with a different body returns 422. The one exception: a review or citation check that failed with `insufficient_credits` charged nothing, so once your balance covers it the same request with the same key starts a new one with a new id ([errors](https://lenz.io/docs/errors)). The SDKs generate a key for `extract`, `assess`, `select`, `verify`, `verify_and_wait`, `verify_batch`, `verify_batch_and_wait`, `review` and `citecheck` and reuse it across their own retries. An error from a keyed call carries the key (`idempotency_key` in Python, `idempotencyKey` in Node): resend with that same key, never as a plain new call, which sends a new key and can run the work twice.\n\n## Errors\n\nThe status code says what to do next; the body says what happened. Every response carries an `X-Request-ID` header \u2014 quote it on a support ticket. The SDKs read the last column for you: `retryable` is set on every SDK error (true for a 429, a 5xx, a dropped connection, a request timeout and a 409 that means \"not yet\"; false for any other 4xx), so branch on it instead of the status.\n\n| Status | Condition | Retry? |\n|---|---|---|\n| 401 | Missing, malformed or unknown key | After fixing credentials |\n| 402 | Out of checks, or the plan is the limit | No \u2014 billing action |\n| 403 | Authenticated but not allowed (private verification, IP block) | No |\n| 409 | A request with the same `Idempotency-Key` is still running, or the work the call names is not in the state it needs (`no_selection_pending`, `verification_not_ready`, `verification_failed`, `use_review_cancel`) | Same-key conflict: yes, with the same key. `verification_not_ready`: poll, or choose the claims when it needs input. `no_selection_pending`: poll the status first. `use_review_cancel`: cancel the review instead |\n| 422 | Malformed input | No |\n| 429 | Rate limit: the per-account `/extract` daily cap, or too many reviews or citation checks running (`review_in_flight`, `citecheck_in_flight`) | Yes, after `Retry-After` |\n| 502 | A sync step (`/assess`, `/extract`) failed deterministically \u2014 a schema or parse failure | No \u2014 same input, same outcome |\n| 503 | Our model providers were rate-limited or down for the step and every fallback was exhausted (`code: upstream_unavailable`) or the pipeline has no capacity (`code: capacity`) | Yes, after `Retry-After` (body `retry_after` too) |\n\n**402** carries `detail`, `code` (always `no_credits`), `upgrade_url`, `docs_url`, `wall_id`, `cost` (what the rejected call would have taken), and \u2014 when resolvable \u2014 `remaining`, `credits_remaining` and `remaining` and `requested` are in the *capability's* unit; `credits_remaining` and `cost` report the pool balance and call cost in checks, so a client can tell \"not enough for a multi-item batch\" from \"empty\". The resolvable fields are omitted rather than sent as `null`, so an absent key means \"unknown\", not \"zero\".\n\n`wall_id` identifies this specific rejection and is already appended to `upgrade_url`, so sending a user to that URL is all that is needed \u2014 it exists as its own field only for clients that build their own upgrade link. Treat `upgrade_url` as opaque and follow it whole rather than matching it against a fixed string.\n\nThe `code` values are deliberately plan-agnostic: they name the condition, never the plan that would fix it. Send users to `upgrade_url` rather than mapping codes to plan names \u2014 the set of plans changes, the conditions do not.\n\nAn empty balance is deliberately **not** a 429: a 429 tells every client to retry, and an empty balance never succeeds on retry. **429** carries `code`, `limit`, `retry_after`, `upgrade_url` and the `Retry-After` header. The in-flight 429 of `/review` and `/citecheck` (`review_in_flight`, `citecheck_in_flight`) carries `retry_after` and `Retry-After`. The daily cap is the same on every plan; only a key Lenz has marked unlimited for `/extract` bypasses it. Full error reference: [lenz.io/docs/errors](https://lenz.io/docs/errors#quota).\n\n## Webhooks\n\nOn `POST /review`, `POST /check`, `POST /verify`, and `POST /citecheck` you may supply a `webhook_url`. We POST an HMAC-SHA256-signed JSON payload to it when the job terminates. Signature header is `X-Lenz-Signature: sha256=<hex>`. Verify with your webhook secret (generate + rotate on [API credentials](https://lenz.io/api-credentials)). Retries: 10s, 60s, 600s (3 retries after the initial delivery, 4 attempts total). The SDKs ship a `LenzWebhooks` helper that verifies signatures and parses the payload into typed events. Events: `review.completed` / `review.failed` / `review.cancelled`, `check.completed` / `check.failed` / `check.cancelled`, `verification.completed` / `verification.failed` / `verification.cancelled`, `citecheck.completed` / `citecheck.failed` / `citecheck.cancelled`, and `certificate.timestamped` (switch on `event`; a review's own child checks fire no `verification.*` events).\n\nFor commercial use, volume pricing, or onboarding support, [get in touch](https://lenz.io/contact).",
+    "description": "# Document review, statement extraction, and targeted verifier checks\n\nA unified verification model: pull statements from a document, run verifiers (`fact`, `citation`, `math`, `visual`, `logic`), and read back `findings[]` with issues and suggested edits; `/review` runs the whole workflow in one call.\n\n- `POST /review` (and `POST /review/file`) \u2014 review a whole draft, public URL, or uploaded file in 2-4 min: extract statements, run all five verifiers (`fact`, `citation`, `math`, `visual`, `logic`) up to `max_checks` (0 to 100, default 30), automatically escalate factual statements that need broader source research at no extra charge, and return `findings[]`, `unchecked[]` overflow items, and `suggestion` (`rewrite` and `edits`). Async; 1 check per factual statement and 1 check per checked citation (clean `math`, `visual`, and `logic` checks pass silently at 0 charge; surfaced issues count toward `max_checks`; unreadable citations are refunded; [citation guide](https://lenz.io/docs/citations)). `unchecked[]` lists what the review found beyond `max_checks`, at no charge; pass items to `/check` with `review_id` to check the rest.\n- `POST /extract` (and `POST /extract/file`) \u2014 enumerate every major checkable statement in a document (up to 100, most check-worthy first, plain text up to 150k chars), or in a public web page (up to 50k chars), Google Doc, PDF, YouTube video, image, or audio file; an optional `focus` narrows the list to the statements you care about, and `locate: true` keeps only the statements traced back to the text, with where each is made in `statements[].positions`. Costs 1 check per uncached call returning at least one statement (0 when empty or cached; daily cap 1,000/account/day).\n- `POST /check` \u2014 run a specific verifier (`fact`, `citation`, `math`, or `logic`) on 1 to 20 items and get back `findings[]`. Adaptive `fact` verification settles synchronously (`200`) when the initial panel suffices or continues source research asynchronously (`202`, polled at `GET /checks/{check_id}`) at 1 check per statement with 0 extra charge on escalation (1 check per checked citation; standalone `math` and `logic` items cost 1 check each).\n\n## Built for teams whose AI output is async or document-shaped\n\nLegal-memo generators, AI deep-research, due-diligence platforms, vertical agents producing structured deliverables, \"report-as-a-service\" companies. `/check` handles targeted statement and citation gates too \u2014 settling straightforward statements in seconds and escalating complex ones automatically.\n\n## API versions\n\nLenz versions the shape of its responses by date. This reference describes `2026-10-11`, the current version: send `X-Lenz-API-Version: 2026-10-11` on every request, and read `X-Lenz-API-Version` on every response. A field marked `deprecated: true` may be removed with at least 30 days' notice.\n\nOn February 1, 2027 at 00:00 UTC, version `2026-05-13` is removed: a request that names it, or an earlier date, gets `400`, and a request without the header gets `2026-10-11` whatever the account's age. Deprecated endpoints return `410 Gone` from the same moment, and deprecated fields are removed from `/review`, `/review/file`, `/extract` and `/check`. Affected responses already carry `Deprecation` and `Sunset` headers. What changes and how to move: [https://lenz.io/docs/api-versions#sunset-2027-02-01](https://lenz.io/docs/api-versions#sunset-2027-02-01).\n\n## Install the SDK\n\n```bash\npip install lenz-io      # Python\nnpm install lenz-io      # Node / TypeScript\n```\n\nSource on GitHub: [lenz-io-python](https://github.com/lenzhq/lenz-io-python) \u00b7 [lenz-io-node](https://github.com/lenzhq/lenz-io-node).\n\n## The canonical integration: one /review call\n\n```python\nfrom lenz_io import Lenz\nclient = Lenz(api_key=\"lenz_...\")\n\n# Extract, run all verifiers, and escalate doubtful statements in one call (async, 2-4 min)\ndraft = \"The EU AI Act took effect in March 2024. It sorts AI systems into four risk tiers.\"\nreview = client.review_and_wait(text=draft, max_checks=30, suggest_edits=True)\nfor f in review.findings:\n    print(f.verifier, f.verdict, f.statement, f.suggestion.rewrite if f.suggestion else None)\n```\n\nBy default `max_checks` is 30 across all five verifiers, and deeper source investigations on uncertain or flagged factual statements run automatically at no extra charge. A resend with the same `Idempotency-Key` within 24 hours returns the same review; a new key is a new review. The one exception is a review that failed with `insufficient_credits`: it charged nothing, so once your balance covers it the same request starts a new review.\n\n## The primitives, call by call: extract \u2192 check\n\n```python\nfrom lenz_io import Lenz\nclient = Lenz(api_key=\"lenz_...\")\n\n# 1. Enumerate the factual statements in your model output\n# extracted.statements lists every statement found, most check-worthy first:\n# always a list (one entry for one statement, [] for none).\n# Pass focus=\"market size and competitors\" to narrow the list;\n# status is \"no_match\" when the document has statements but none match.\nextracted = client.extract(text=llm_output)\nstatements = [s.statement for s in extracted.statements]\n\n# 2. Adaptive fact check on up to 20 statements per call: settles immediately\n# or polls automatically when deeper source research runs (no extra charge).\nchecked = client.check_and_wait(verifier=\"fact\", statements=statements[:20]).findings if statements else []\nfor f in checked:\n    if f.status == \"completed\":\n        sources = [s.url for s in f.fact.sources] if f.fact else []\n        print(f.verdict, f.confidence, f.rationale, sources)\n```\n\n## How full fact verification works under the hood\n\nFraming \u2192 Research \u2192 Panel Review (independent reviewers across multiple models from different vendors, escalating when they disagree) \u2192 Conclusion.\n\n### While /verify is running\n\n`GET /verify/status/{task_id}` answers one of five shapes, keyed on `status`: `processing`, `needs_input`, `completed`, `failed`, and, after you cancel the run (see Stopping a run), `cancelled`. Every one echoes `task_id`, and only the fields belonging to that shape are present \u2014 read the ones for the branch you are in, and treat an absent key as absent rather than empty.\n\nA `processing` body carries `progress`:\n\n```json\n{\"status\": \"processing\", \"task_id\": \"\u2026\",\n \"progress\": {\"step\": \"research\", \"index\": 2, \"total\": 4,\n              \"elapsed_seconds\": 42, \"poll_after_seconds\": 5}}\n```\n\n`step` is a closed set \u2014 `starting`, `framing`, `research`, `adjudication`, `conclusion` (plus retired `debate` on historical records) \u2014 so it is safe to switch on. `index` is the 1-based stage position (0 while `starting`) out of `total`; read `total` off the response rather than hard-coding it. `poll_after_seconds` is how long to wait before looking again, and `elapsed_seconds` is how long the run has been going \u2014 a measurement, not an estimate of what is left.\n\nNote that `index` is stage **position**, not elapsed work: the stages are uneven, so a progress bar driven by it will sit on `research` for roughly half the run.\n\n`progress` is **advisory**. It says the work is pending and which stage it is on; it is not a place to read results from. The verdict arrives once, under `result`, when `status` is `completed`.\n\n### When /verify asks for input\n\n`/verify` is not only submit-and-poll. `GET /verify/status/{task_id}` can terminate at `needs_input` \u2014 the submitted text held several claims, or was too vague to check as written \u2014 and the task waits rather than guessing which claim you meant. Several claims in one sentence count the same as several sentences.\n\nResolve it with `POST /verify/{task_id}/select`, passing the exact wording of the claim(s) you want from the ones the status offered. Selection is **by text, not index**; anything that was not offered is rejected with a 422. Each selected claim fans out into its own pipeline, so the response carries one `task_id` per claim \u2014 poll each the way you would a fresh `/verify`.\n\nClaims returned by `/extract` skip this entirely: submitted verbatim, they are never bounced back for rephrasing.\n\n### Verification warranty\n\nEvery fact check a paid Pro or Scale account runs is evaluated against the Covered Verification warranty gate. Qualifying checks carry a contractual warranty, reported via owner-only `fact.coverage` on completed `fact` findings in `POST /check`, `GET /checks/{check_id}`, `GET /reviews/{review_id}`, and the `review.completed` webhook (as well as `coverage` on completed `/verify/status/{task_id}`, `GET /verifications/{id}`, and `verification.completed`).\n\nIt is on by default, with no request field to set; an account on a Pro or Scale plan can turn certificates off on the API credentials page, for checks submitted from then on (reason `account`; a verification that already carries a certificate keeps it).\n\n`status` is `covered`, `pending_timestamp` or `uncovered`; `reasons` says why not, in a closed seven-value vocabulary. **If you publish automatically, key on the `certificate.timestamped` webhook, not `verification.completed`** \u2014 cover requires the qualified timestamp to precede what you publish, and `completed` fires while the qualified timestamp is still pending.\n\nFull wire format, the reason vocabulary and the offline verifier: [lenz.io/docs/coverage](https://lenz.io/docs/coverage). What is covered and what is not: [lenz.io/warranty](https://lenz.io/warranty).\n\n### When /verify fails\n\nA `failed` status (and the `verification.failed` webhook) carries a `failure` block. `code` says what a caller can do about it, a closed set: `no_checkable_claim` (send a checkable statement), `upstream_unavailable` (a provider or our own executor failed; retry), `internal` (retrying the same input will not help) and `cancelled`. `detail` is one sentence on the cause (which step stopped, or that the search was unavailable). `failure_class` says **why**, and `retryable` is derived from it:\n\n| `failure_class` | Meaning | `retryable` |\n|---|---|---|\n| `upstream_unavailable` | Model or search providers were rate-limited or down, the search for sources did not finish, or the task was never run \u2014 resubmit after a short wait | `true` |\n| `invalid_input` | Not a checkable claim | `false` |\n| `cancelled` | You stopped it with `POST /verify/{task_id}/cancel`; not charged | `false` |\n| `internal` | Anything else \u2014 retrying the same input will not help | `false` |\n\nBranch on `retryable`. `failure_class` and `code` are **closed sets**. A failed body also carries `docs_url`, pointing at the explanation of its class. A failed `/verify` is not charged.\n\n### When an /assess row, a review or a citation check fails\n\nThe same `failure` block, and one vocabulary for `code`: `no_checkable_claim`, `page_unreadable` (a link /review or /extract was sent could not be read), `upstream_unavailable` (a provider or the time budget; retry), `internal`, `cancelled`, `no_citations` and `insufficient_credits`. `detail` names the cause (out of time, no row could be assessed, ...). Branch on `retryable`, never on a list of codes.\n\n### No Public Record\n\nA claim whose central assertion no public record in the evidence settles (a private fact, an entity nothing records, a record that would carry it and was not found) completes with `verdict: \"No Public Record\"`, `lenz_score: null` and a `confidence`. It is an answer, charged like a verdict, never warranted and always private (`visibility` is ignored for it). It does not make the claim false. On a review it needs a closer look (`triage: \"review\"`, with no suggested edit; the review reads `result: \"needs_review\"` unless another finding has `triage: \"fix\"`).\n\n### Stopping a run\n\n`POST /verify/{task_id}/cancel` stops a verification that has not finished. A cancelled run is not charged and saves no verification; model work already under way is not billed to you, and the run stops at its next step. The call is safe to repeat and answers 200 in every state: `cancelled: true` with `status: \"cancelled\"`, or `cancelled: false` with `status: \"completed\"` (it finished first and was charged as usual) or `\"failed\"`. It needs no `Idempotency-Key`. An unknown task, another account's task and a task not submitted through the API answer 404 `not_found`; a task belonging to a `/review` answers 409 `use_review_cancel`. Each item of a `/verify/batch` has its own `task_id`, so cancel per task; there is no call for a whole batch. `POST /checks/{check_id}/cancel`, `POST /reviews/{review_id}/cancel`, and `POST /citechecks/{citecheck_id}/cancel` stop everything in a check, review, or citation check. They refund statement checks not yet served and citations not yet checked, and keep what was delivered charged.\n\nOne of those codes comes from framing rather than from a pipeline step and carries `failure_class: invalid_input`: `no_checkable_claim` (the input is not a checkable statement, or is too vague to have a checkable reading). A vague input that has a likely reading is verified on it, and the result's `claim` is that reading. On the webhook the same failure block rides in `verification.failure` on `verification.failed`.\n\n### What may change without notice\n\nNew keys may be added to status and webhook bodies at any time \u2014 ignore keys you do not recognise. Fields documented as **advisory** \u2014 `progress` and everything inside it \u2014 may also change or disappear without a version bump. The verdict fields under `result` may not: those change only with a versioned, announced release.\n\n## Common patterns\n\n- **Whole drafts & documents**: `POST /review` or `POST /review/file` (with optional `webhook_url`); handle `review.completed` (a `ReviewWebhookPayload`, deduped on `event_id`) and read `review.findings[]` (filter by `triage`, e.g. `triage == \"fix\"` or `\"review\"`) and the `suggestion` on each finding.\n- **Targeted statement or citation gates**: `POST /check` with `verifier: \"fact\"` or `\"citation\"`; settles synchronously (`200`) when the initial panel suffices or returns `202` for polling via `GET /checks/{check_id}`.\n- **Custom extraction pipelines**: `/extract` (`locate: true`) to pull checkable `statements[]` with positions, then batch selected items into `/check` (with optional `context` and `exclude_sources`).\n- **Private reference grounding**: pass `supplied_sources` on `/review`, `/review/file`, or `/check` to verify statements against internal reference documents alongside public web and registry sources.\n\n## What's in the response\n\nCanonical `FindingOut` fields across `/review` and `/check` (`findings[]`):\n\n- **`verifier`** \u2014 `\"fact\" | \"citation\" | \"math\" | \"visual\" | \"logic\"`.\n- **`verdict`** \u2014 `\"Accurate\" | \"Mostly accurate\" | \"Mixed\" | \"Mostly inaccurate\" | \"Inaccurate\" | \"No Public Record\"` for accuracy verifiers, or `\"Supported\" | \"Partly supported\" | \"Contradicted\" | \"Unsupported\" | \"Not checked\"` for `citation`.\n- **`triage`** \u2014 `\"fix\" | \"review\" | \"ok\" | \"not_checked\"`: `fix` needs a correction (Issues), `review` needs a closer look (Closer look), `ok` checks out (Checks out), and `not_checked` failed or was not checked (Unchecked).\n- **`confidence`** \u2014 `\"high\" | \"medium\" | \"low\"`; may be `null` on `citation` and `visual`.\n- **`rationale`** \u2014 concise explanation of what the verifier found.\n- **`suggestion`** \u2014 `rewrite` and `edits` when a correction is established.\n- **`fact` / `citation`** \u2014 verifier-specific detail (`fact.sources`, `fact.url`, and owner-only `fact.coverage`; `citation.cited`, `citation.resolved`, `citation.snippet`, `citation.reason`).\n\nLegacy claim-endpoint responses (`/verify`, `/verifications`, `/assess`) retain wire enum `\"True\" | \"Mostly True\" | \"Mixed\" | \"Mostly False\" | \"False\" | \"No Public Record\"`, `claim`, `lenz_score` (`null` for `\"No Public Record\"`), `executive_summary` (or `rationale` on `/assess`), `suggested_rewrite`, `sources`, and `audit`.\n\n## How the API is organized\n\n- **Review** \u2014 review a whole draft or file and get back `findings[]` with suggested edits.\n- **Extract** \u2014 pull checkable statements out of text, URLs, or files.\n- **Check** \u2014 run a specific verifier (`fact`, `citation`, `math`, or `logic`) on 1 to 20 items.\n- **Account** \u2014 your check balance, capability costs, and rate-limit usage.\n\n## Checks & usage\n\nOne pool of checks per account funds every billable call (`1 action = 1 check`):\n\n| Endpoint | Checks |\n|---|---|\n| `POST /review` (and `/review/file`) | 1 per uncached factual statement (automatic fact escalations cost 0 extra) + 1 per checked citation (unreadable or cached citations cost 0) + 1 per surfaced `math`/`visual`/`logic` issue (0 when clean); all count toward `max_checks` |\n| `POST /extract` (and `/extract/file`) | 1 per uncached call returning \u22651 statement (0 when empty or cached; rate limit 1,000 calls/account/day) |\n| `POST /check` | 1 per item on every verifier (`fact`, `citation`, `math`, `logic`), whether or not an issue is found (automatic fact escalations cost 0 extra; cached answers, unreadable or unchecked citations, and error rows cost 0) |\n| `POST /verify` / `POST /assess` (legacy) | 1 / 1 per statement (error and cached rows cost 0) |\n\nAn answer served from your account cache costs 0 (verdict cache TTL is 24 hours by default, 1 hour for time-sensitive statements; citation judgments cache for 24 hours), so a tool that resends a request is not charged twice. The exception is a check that mints a new warranty certificate.\n\n`GET /me/usage` reports the check balance under the wire key `credits` and the capability weights under `costs`.\n\n## Authentication\n\n1. [Create a Lenz account](https://lenz.io/auth).\n2. Generate an API key on the [API credentials](https://lenz.io/api-credentials) page.\n3. Send it on every request:\n   ```\n   Authorization: Bearer lenz_...\n   ```\n\nOr skip steps 1\u20132: **[lenz.io/setup](https://lenz.io/setup)** issues a test key and generates setup instructions for your environment \u2014 MCP client, SDK or plain HTTP \u2014 that you paste into your coding agent to do the wiring.\n\n### One balance, whichever door you come through\n\nLenz also runs a remote MCP server at `https://lenz.io/mcp`, so an agent can verify claims inside a conversation. It is **not** part of this surface \u2014 there are no MCP endpoints below, and its tools are documented at [lenz.io/integrations/mcp-server](https://lenz.io/integrations/mcp-server).\n\nIt matters here for one reason: that server is a client of this API. It takes the same `lenz_...` key and forwards it to the endpoints below, so MCP traffic spends from the same check balance, counts against the same rate limits, and shows up in `GET /me/usage` \u2014 there is no separate MCP quota to check, and a 402 can just as easily be an agent as your own code.\n\n## Idempotency\n\nSend an `Idempotency-Key` header on `POST /review`, `POST /extract`, `POST /check`, `POST /assess`, `POST /verify`, `POST /verify/batch`, `POST /verify/{task_id}/select`, and `POST /citecheck` so retries after a network drop do not spawn duplicate tasks or double-debit quota. The server caches the response body and returns it on replay; a re-used key with a different body returns 422. The one exception: a review or citation check that failed with `insufficient_credits` charged nothing, so once your balance covers it the same request with the same key starts a new one with a new id ([errors](https://lenz.io/docs/errors)). The SDKs generate a key for `extract`, `assess`, `select`, `verify`, `verify_and_wait`, `verify_batch`, `verify_batch_and_wait`, `review` and `citecheck` and reuse it across their own retries. An error from a keyed call carries the key (`idempotency_key` in Python, `idempotencyKey` in Node): resend with that same key, never as a plain new call, which sends a new key and can run the work twice.\n\n## Errors\n\nThe status code says what to do next; the body says what happened. Every response carries an `X-Request-ID` header \u2014 quote it on a support ticket. The SDKs read the last column for you: `retryable` is set on every SDK error (true for a 429, a 5xx, a dropped connection, a request timeout and a 409 that means \"not yet\"; false for any other 4xx), so branch on it instead of the status.\n\n| Status | Condition | Retry? |\n|---|---|---|\n| 401 | Missing, malformed or unknown key | After fixing credentials |\n| 402 | Out of checks, or the plan is the limit | No \u2014 billing action |\n| 403 | Authenticated but not allowed (private verification, IP block) | No |\n| 409 | A request with the same `Idempotency-Key` is still running, or the work the call names is not in the state it needs (`no_selection_pending`, `verification_not_ready`, `verification_failed`, `use_review_cancel`) | Same-key conflict: yes, with the same key. `verification_not_ready`: poll, or choose the claims when it needs input. `no_selection_pending`: poll the status first. `use_review_cancel`: cancel the review instead |\n| 422 | Malformed input | No |\n| 429 | Rate limit: the per-account `/extract` daily cap, or too many reviews or citation checks running (`review_in_flight`, `citecheck_in_flight`) | Yes, after `Retry-After` |\n| 502 | A sync step (`/assess`, `/extract`) failed deterministically \u2014 a schema or parse failure | No \u2014 same input, same outcome |\n| 503 | Our model providers were rate-limited or down for the step and every fallback was exhausted (`code: upstream_unavailable`) or the pipeline has no capacity (`code: capacity`) | Yes, after `Retry-After` (body `retry_after` too) |\n\n**402** carries `detail`, `code` (always `no_credits`), `upgrade_url`, `docs_url`, `wall_id`, `cost` (what the rejected call would have taken), and \u2014 when resolvable \u2014 `remaining`, `credits_remaining` and `remaining` and `requested` are in the *capability's* unit; `credits_remaining` and `cost` report the pool balance and call cost in checks, so a client can tell \"not enough for a multi-item batch\" from \"empty\". The resolvable fields are omitted rather than sent as `null`, so an absent key means \"unknown\", not \"zero\".\n\n`wall_id` identifies this specific rejection and is already appended to `upgrade_url`, so sending a user to that URL is all that is needed \u2014 it exists as its own field only for clients that build their own upgrade link. Treat `upgrade_url` as opaque and follow it whole rather than matching it against a fixed string.\n\nThe `code` values are deliberately plan-agnostic: they name the condition, never the plan that would fix it. Send users to `upgrade_url` rather than mapping codes to plan names \u2014 the set of plans changes, the conditions do not.\n\nAn empty balance is deliberately **not** a 429: a 429 tells every client to retry, and an empty balance never succeeds on retry. Rate-limit **429**s (`extract_daily_limit`, `upload_limit`, `export_limit`) carry `code`, `limit`, `retry_after`, `upgrade_url` and the `Retry-After` header. In-flight concurrency 429s on `/review`, `/check`, and `/citecheck` (`review_in_flight`, `citecheck_in_flight`) carry `code`, `retry_after`, and `Retry-After` (without `limit` or `upgrade_url`). The daily cap is the same on every plan; only a key Lenz has marked unlimited for `/extract` bypasses it. Full error reference: [lenz.io/docs/errors](https://lenz.io/docs/errors#quota).\n\n## Webhooks\n\nOn `POST /review`, `POST /check`, `POST /verify`, and `POST /citecheck` you may supply a `webhook_url`. We POST an HMAC-SHA256-signed JSON payload to it when the job terminates. Signature header is `X-Lenz-Signature: sha256=<hex>`. Verify with your webhook secret (generate + rotate on [API credentials](https://lenz.io/api-credentials)). Retries: 10s, 60s, 600s (3 retries after the initial delivery, 4 attempts total). The SDKs ship a `LenzWebhooks` helper that verifies signatures and parses the payload into typed events. Events: `review.completed` / `review.failed` / `review.cancelled`, `check.completed` / `check.failed` / `check.cancelled`, `verification.completed` / `verification.failed` / `verification.cancelled`, `citecheck.completed` / `citecheck.failed` / `citecheck.cancelled`, and `certificate.timestamped` (switch on `event`; a review's own child checks fire no `verification.*` events).\n\nFor commercial use, volume pricing, or onboarding support, [get in touch](https://lenz.io/contact).",
     "termsOfService": "https://lenz.io/terms"
   },
   "paths": {
@@ -61,6 +61,9 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/XLenzApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "responses": {
@@ -149,6 +152,9 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/XLenzApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "responses": {
@@ -237,6 +243,9 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/XLenzApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "responses": {
@@ -325,6 +334,9 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/XLenzApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "responses": {
@@ -355,6 +367,87 @@
             "headers": {
               "X-Lenz-API-Version": {
                 "$ref": "#/components/headers/XLenzApiVersion"
+              }
+            }
+          },
+          "402": {
+            "description": "Insufficient credits",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "headers": {
+              "X-Lenz-API-Version": {
+                "$ref": "#/components/headers/XLenzApiVersion"
+              }
+            }
+          },
+          "409": {
+            "description": "A request with this Idempotency-Key is still in progress",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "headers": {
+              "X-Lenz-API-Version": {
+                "$ref": "#/components/headers/XLenzApiVersion"
+              }
+            }
+          },
+          "429": {
+            "description": "Daily /extract limit reached; retry after Retry-After",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "headers": {
+              "X-Lenz-API-Version": {
+                "$ref": "#/components/headers/XLenzApiVersion"
+              },
+              "Retry-After": {
+                "$ref": "#/components/headers/RetryAfter"
+              }
+            }
+          },
+          "502": {
+            "description": "Statement extraction failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "headers": {
+              "X-Lenz-API-Version": {
+                "$ref": "#/components/headers/XLenzApiVersion"
+              }
+            }
+          },
+          "503": {
+            "description": "Upstream model provider unavailable or at capacity; retry after Retry-After",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "headers": {
+              "X-Lenz-API-Version": {
+                "$ref": "#/components/headers/XLenzApiVersion"
+              },
+              "Retry-After": {
+                "$ref": "#/components/headers/RetryAfter"
               }
             }
           },
@@ -412,6 +505,9 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/XLenzApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "responses": {
@@ -421,6 +517,21 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ExtractOut"
+                }
+              }
+            },
+            "headers": {
+              "X-Lenz-API-Version": {
+                "$ref": "#/components/headers/XLenzApiVersion"
+              }
+            }
+          },
+          "402": {
+            "description": "Payment Required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewErrorOut"
                 }
               }
             },
@@ -472,6 +583,9 @@
             "headers": {
               "X-Lenz-API-Version": {
                 "$ref": "#/components/headers/XLenzApiVersion"
+              },
+              "Retry-After": {
+                "$ref": "#/components/headers/RetryAfter"
               }
             }
           },
@@ -502,6 +616,9 @@
             "headers": {
               "X-Lenz-API-Version": {
                 "$ref": "#/components/headers/XLenzApiVersion"
+              },
+              "Retry-After": {
+                "$ref": "#/components/headers/RetryAfter"
               }
             }
           },
@@ -619,6 +736,9 @@
           },
           {
             "$ref": "#/components/parameters/XLenzApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "responses": {
@@ -1225,6 +1345,9 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/XLenzApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "responses": {
@@ -1240,6 +1363,12 @@
             "headers": {
               "X-Lenz-API-Version": {
                 "$ref": "#/components/headers/XLenzApiVersion"
+              },
+              "Location": {
+                "$ref": "#/components/headers/Location"
+              },
+              "Retry-After": {
+                "$ref": "#/components/headers/RetryAfter"
               }
             }
           },
@@ -1314,6 +1443,9 @@
             "headers": {
               "X-Lenz-API-Version": {
                 "$ref": "#/components/headers/XLenzApiVersion"
+              },
+              "Retry-After": {
+                "$ref": "#/components/headers/RetryAfter"
               }
             }
           },
@@ -1329,6 +1461,9 @@
             "headers": {
               "X-Lenz-API-Version": {
                 "$ref": "#/components/headers/XLenzApiVersion"
+              },
+              "Retry-After": {
+                "$ref": "#/components/headers/RetryAfter"
               }
             }
           },
@@ -1383,6 +1518,9 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/XLenzApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "responses": {
@@ -1398,6 +1536,12 @@
             "headers": {
               "X-Lenz-API-Version": {
                 "$ref": "#/components/headers/XLenzApiVersion"
+              },
+              "Location": {
+                "$ref": "#/components/headers/Location"
+              },
+              "Retry-After": {
+                "$ref": "#/components/headers/RetryAfter"
               }
             }
           },
@@ -1458,6 +1602,9 @@
             "headers": {
               "X-Lenz-API-Version": {
                 "$ref": "#/components/headers/XLenzApiVersion"
+              },
+              "Retry-After": {
+                "$ref": "#/components/headers/RetryAfter"
               }
             }
           },
@@ -1473,6 +1620,9 @@
             "headers": {
               "X-Lenz-API-Version": {
                 "$ref": "#/components/headers/XLenzApiVersion"
+              },
+              "Retry-After": {
+                "$ref": "#/components/headers/RetryAfter"
               }
             }
           },
@@ -2221,6 +2371,9 @@
             "headers": {
               "X-Lenz-API-Version": {
                 "$ref": "#/components/headers/XLenzApiVersion"
+              },
+              "Retry-After": {
+                "$ref": "#/components/headers/RetryAfter"
               }
             }
           },
@@ -2293,7 +2446,7 @@
             }
           }
         },
-        "description": "Export a review as an annotated Word document (`format=docx`) or a\nsign-off verification report (`format=pdf`).\n\nFor `format=docx`: requires authentication and a completed non-URL review.\nWhen the review was created from a `.docx` upload and `kept` was `true`,\nfindings and suggested edits are placed directly into the original `.docx`\n(`X-Lenz-Export-Source: original`). For text reviews, PDF uploads, or\nzero-retention reviews, a clean `.docx` is built from the draft text and\nannotated (`rebuilt`).\n\nFor `format=pdf`: renders the sign-off verification report as a binary PDF\n(`lenz-report-<review_id>.pdf`) for any readable non-deleted, non-purged\nreview \u2014 owned, shared (`team_access` / `ReviewShare`), or completed\n`unlisted` (including anonymous visitors).",
+        "description": "Export a review as an annotated Word document (`format=docx`) or a\nsign-off verification report (`format=pdf`).\n\nFor `format=docx`: requires authentication and a completed non-URL review.\nWhen the review was created from a `.docx` upload and `kept` was `true`,\nfindings and suggested edits are placed directly into the original `.docx`\n(`X-Lenz-Export-Source: original`). For text reviews, PDF uploads, or\nzero-retention reviews, a clean `.docx` is built from the draft text and\nannotated (`rebuilt`).\n\nFor `format=pdf`: renders the sign-off verification report as a binary PDF\n(`lenz-report-<review_id>.pdf`) for any readable non-deleted, non-purged\nreview \u2014 owned, shared with your team or via review share link, or completed\n`unlisted` (including anonymous visitors).",
         "tags": [
           "Review"
         ],
@@ -2438,6 +2591,9 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/XLenzApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "responses": {
@@ -2468,6 +2624,12 @@
             "headers": {
               "X-Lenz-API-Version": {
                 "$ref": "#/components/headers/XLenzApiVersion"
+              },
+              "Location": {
+                "$ref": "#/components/headers/Location"
+              },
+              "Retry-After": {
+                "$ref": "#/components/headers/RetryAfter"
               }
             }
           },
@@ -2573,6 +2735,9 @@
             "headers": {
               "X-Lenz-API-Version": {
                 "$ref": "#/components/headers/XLenzApiVersion"
+              },
+              "Retry-After": {
+                "$ref": "#/components/headers/RetryAfter"
               }
             }
           },
@@ -2588,6 +2753,9 @@
             "headers": {
               "X-Lenz-API-Version": {
                 "$ref": "#/components/headers/XLenzApiVersion"
+              },
+              "Retry-After": {
+                "$ref": "#/components/headers/RetryAfter"
               }
             }
           },
@@ -2829,7 +2997,7 @@
         "x-codeSamples": [
           {
             "lang": "cURL",
-            "source": "curl \"https://api.lenz.io/api/v1/checks?verifier=fact&status=completed&page=1\" \\\n  -H \"X-Lenz-API-Version: 2026-10-11\" \\\n  -H \"Authorization: Bearer lenz_...\"\n"
+            "source": "curl \"https://lenz.io/api/v1/checks?verifier=fact&status=completed&page=1\" \\\n  -H \"X-Lenz-API-Version: 2026-10-11\" \\\n  -H \"Authorization: Bearer lenz_...\"\n"
           }
         ]
       }
@@ -3037,7 +3205,7 @@
         "x-codeSamples": [
           {
             "lang": "cURL",
-            "source": "curl -X DELETE https://api.lenz.io/api/v1/checks/chk_a1b2c3d4 \\\n  -H \"X-Lenz-API-Version: 2026-10-11\" \\\n  -H \"Authorization: Bearer lenz_...\"\n"
+            "source": "curl -X DELETE https://lenz.io/api/v1/checks/chk_a1b2c3d4 \\\n  -H \"X-Lenz-API-Version: 2026-10-11\" \\\n  -H \"Authorization: Bearer lenz_...\"\n"
           }
         ]
       }
@@ -3331,7 +3499,7 @@
         "x-codeSamples": [
           {
             "lang": "cURL",
-            "source": "curl \"https://api.lenz.io/api/v1/certificates?status=covered&page=1\" \\\n  -H \"X-Lenz-API-Version: 2026-10-11\" \\\n  -H \"Authorization: Bearer lenz_...\"\n"
+            "source": "curl \"https://lenz.io/api/v1/certificates?status=covered&page=1\" \\\n  -H \"X-Lenz-API-Version: 2026-10-11\" \\\n  -H \"Authorization: Bearer lenz_...\"\n"
           }
         ]
       }
@@ -3428,7 +3596,7 @@
         "x-codeSamples": [
           {
             "lang": "cURL",
-            "source": "curl https://api.lenz.io/api/v1/certificates/a1b2c3d4... \\\n  -H \"X-Lenz-API-Version: 2026-10-11\" \\\n  -H \"Authorization: Bearer lenz_...\"\n"
+            "source": "curl https://lenz.io/api/v1/certificates/a1b2c3d4... \\\n  -H \"X-Lenz-API-Version: 2026-10-11\" \\\n  -H \"Authorization: Bearer lenz_...\"\n"
           }
         ]
       }
@@ -3440,6 +3608,9 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/XLenzApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "responses": {
@@ -3455,6 +3626,12 @@
             "headers": {
               "X-Lenz-API-Version": {
                 "$ref": "#/components/headers/XLenzApiVersion"
+              },
+              "Location": {
+                "$ref": "#/components/headers/Location"
+              },
+              "Retry-After": {
+                "$ref": "#/components/headers/RetryAfter"
               }
             }
           },
@@ -3515,6 +3692,9 @@
             "headers": {
               "X-Lenz-API-Version": {
                 "$ref": "#/components/headers/XLenzApiVersion"
+              },
+              "Retry-After": {
+                "$ref": "#/components/headers/RetryAfter"
               }
             }
           },
@@ -3530,6 +3710,9 @@
             "headers": {
               "X-Lenz-API-Version": {
                 "$ref": "#/components/headers/XLenzApiVersion"
+              },
+              "Retry-After": {
+                "$ref": "#/components/headers/RetryAfter"
               }
             }
           },
@@ -5634,7 +5817,7 @@
         "type": "object"
       },
       "MeUsageOut": {
-        "description": "The calling account's check balance (under the wire key ``credits``)\nand per-capability check costs.\n\n``credits`` is the balance and ``costs`` is the price list (1 check per\naction across ``verify``, ``assess``, ``citation``, ``math``, ``visual``,\n``logic``, and ``extract``). Those two are the whole contract for a new\nintegration. The current shape is ``credits``, ``costs``, ``extract``,\n``plan``, ``plan_label`` and ``has_webhook_secret``.\n\nStandalone ``/extract`` and ``/extract/file`` cost 1 check per uncached\ncall returning at least one statement (0 when empty or cached) and also\ncarry a per-account daily rate limit of 1,000 calls/day reported under\n``extract`` (rejected with 429 when exceeded).",
+        "description": "The calling account's check balance (under the wire key ``credits``)\nand per-capability check costs.\n\n``credits`` is the balance and ``costs`` is the price list (1 check per\naction across ``fact``, ``citation``, ``math``, ``visual``,\n``logic``, and ``extract``). Those two are the whole contract for a new\nintegration. The current shape is ``credits``, ``costs``, ``extract``,\n``plan``, ``plan_label`` and ``has_webhook_secret``.\n\nStandalone ``/extract`` and ``/extract/file`` cost 1 check per uncached\ncall returning at least one statement (0 when empty or cached) and also\ncarry a per-account daily rate limit of 1,000 calls/day reported under\n``extract`` (rejected with 429 when exceeded).",
         "properties": {
           "plan": {
             "default": "free",
@@ -10221,7 +10404,7 @@
                 "type": "null"
               }
             ],
-            "description": "Optional `review_id` of an existing `/review` owned by the caller. When set, `/check` inherits the review's `language`, `exclude_sources`, self-source shingles, entity glossary `context`, `supplied_sources`, and statement `positions`, and records the completed findings on the review.",
+            "description": "Optional `review_id` of an existing `/review` owned by the caller. When set, `/check` inherits the review's `language`, `exclude_sources`, entity glossary `context`, `supplied_sources`, and statement `positions`, and records the completed findings on the review.",
             "title": "Review Id"
           },
           "suggest_edits": {
@@ -12136,7 +12319,7 @@
       "ErrorOut": {
         "title": "ErrorOut",
         "type": "object",
-        "description": "Every error response: `detail` is one sentence on what happened and `code` names it (every code is listed at https://lenz.io/docs/errors#codes). A field you must fix adds `errors`. Waits are `retry_after` (seconds, the same value as the `Retry-After` header); a docs link is `docs_url`. Some codes add their own fields: a 402 carries `upgrade_url`, `wall_id`, `cost` and the balance, a 429 `limit` and `upgrade_url`.",
+        "description": "Every error response: `detail` is one sentence on what happened and `code` names it (every code is listed at https://lenz.io/docs/errors#codes). A field you must fix adds `errors`. Waits are `retry_after` (seconds, the same value as the `Retry-After` header); a docs link is `docs_url`. Some codes add their own fields: a 402 carries `upgrade_url`, `wall_id`, `cost` and the balance; rate-limit 429s (`extract_daily_limit`, `upload_limit`, `export_limit`) carry `limit` and `upgrade_url`, while in-flight concurrency 429s (`review_in_flight`, `citecheck_in_flight`) carry `retry_after` and the `Retry-After` header without `limit` or `upgrade_url`.",
         "properties": {
           "detail": {
             "type": "string"
@@ -12188,6 +12371,36 @@
           },
           "task_id": {
             "type": "string"
+          },
+          "review_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "check_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "certificate_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "purged_at": {
             "anyOf": [
@@ -12539,6 +12752,15 @@
           ]
         },
         "description": "The API version to answer in (YYYY-MM-DD), e.g. `2026-10-11`. See https://lenz.io/docs/api-versions."
+      },
+      "IdempotencyKey": {
+        "name": "Idempotency-Key",
+        "in": "header",
+        "required": false,
+        "schema": {
+          "type": "string"
+        },
+        "description": "Use a unique key for each request. Reuse it with the same input to retry safely. Responses are normally cached for 24 hours. Concurrent submissions can return `409 idempotency_conflict`. Reusing a cached key with different input returns `422 idempotency_body_mismatch`."
       }
     },
     "headers": {
@@ -12546,6 +12768,20 @@
         "description": "The API version this response is in.",
         "schema": {
           "type": "string"
+        }
+      },
+      "RetryAfter": {
+        "description": "Seconds to wait before retrying or polling.",
+        "schema": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "Location": {
+        "description": "Relative URL of the created resource to poll for completion.",
+        "schema": {
+          "type": "string",
+          "format": "uri-reference"
         }
       }
     }
