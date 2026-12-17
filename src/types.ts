@@ -2106,6 +2106,7 @@ export type ReviewCitationUncheckedReason =
   | "no_text"
   | "partial_text"
   | "login_required"
+  | "blocked"
   | "unsupported_site"
   | "no_statement"
   | "invalid_url"
