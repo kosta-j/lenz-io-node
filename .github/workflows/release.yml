@@ -9,6 +9,7 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch: {}
 
 # Least-privilege default; jobs that need more (the npm publish's OIDC
 # token) declare their own `permissions:` below.
@@ -17,6 +18,7 @@ permissions:
 
 jobs:
   smoke:
+    if: github.event_name == 'push'
     # The live API smoke (smoke.yml). `publish` needs it, so a failed or
     # keyless smoke run stops the release.
     uses: ./.github/workflows/smoke.yml
@@ -25,6 +27,7 @@ jobs:
   publish:
     name: publish to npm
     needs: smoke
+    if: always() && (github.event_name == 'workflow_dispatch' || needs.smoke.result == 'success')
     runs-on: ubuntu-latest
     environment:
       name: npm
@@ -42,22 +45,27 @@ jobs:
           # upgrade via `npm install -g npm@latest` is broken on hosted
           # runners (MODULE_NOT_FOUND: promise-retry).
           node-version: "24"
-          registry-url: "https://registry.npmjs.org"
           cache: npm
       - run: npm ci
       # Source the version from the git tag (`v1.2.3-rc.4` → `1.2.3-rc.4`)
       # so package.json never has to be hand-bumped. --no-git-tag-version
       # keeps it as a working-tree edit — we don't commit the bump.
-      - run: npm version --no-git-tag-version --allow-same-version "${GITHUB_REF_NAME#v}"
+      - if: github.event_name == 'push'
+        run: npm version --no-git-tag-version --allow-same-version "${GITHUB_REF_NAME#v}"
       - run: npm run build
       - name: Publish (OIDC if configured, else NPM_TOKEN)
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
         # npm 11 requires an explicit dist-tag for prerelease versions so they
         # don't silently overwrite `latest`. Tags containing `-` (e.g. -rc.6)
         # publish under `next`; clean semver tags promote to `latest`.
         run: |
-          if [[ "${GITHUB_REF_NAME}" == *-* ]]; then
+          if [ -n "$NPM_TOKEN" ]; then
+            npm config set //registry.npmjs.org/:_authToken "$NPM_TOKEN"
+          fi
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            npm publish --dry-run --access public --provenance --loglevel verbose
+          elif [[ "${GITHUB_REF_NAME}" == *-* ]]; then
             npm publish --access public --provenance --tag next
           else
             npm publish --access public --provenance
@@ -68,6 +76,7 @@ jobs:
     # Only runs when `publish` succeeded (default needs-gating), so this fires
     # exactly on a successful npm publish.
     needs: publish
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
       contents: read
